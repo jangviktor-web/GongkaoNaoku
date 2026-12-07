@@ -362,7 +362,10 @@ async function startSession(cfg) {
   loading('拉取题目…');
   const p = new URLSearchParams();
   p.set('mode', cfg.mode); p.set('size', cfg.size || '20');
-  if (cfg.mode !== 'exam') p.set('exclude', loadSeen().join(','));
+  // exclude 只用于新题去重；复习/错题/收藏队列里的题本来就是做过的，传了会把自己全过滤掉
+  if (cfg.mode === 'mix' || cfg.mode === 'new' || cfg.mode === 'study') {
+    p.set('exclude', loadSeen().join(','));
+  }
   if (cfg.module) p.set('module', cfg.module);
   if (cfg.category) p.set('category', cfg.category);
   if (cfg.kadian) p.set('kadian', cfg.kadian);

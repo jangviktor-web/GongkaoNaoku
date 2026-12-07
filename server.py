@@ -1039,7 +1039,8 @@ class Handler(BaseHTTPRequestHandler):
             uid = need_uid(g("token"))
             cond, args = build_where(g("module"), g("category"), g("kadian"))
             ref = g("ref")
-            # 跨次去重：排除近期已练习过的 qid（由前端传入，限额 500，仅作用于新题补充分支）
+            # 跨次去重：exclude（近期已练过的 qid）只用于「新题」分支，
+            # 绝不能用于复习/错题/收藏——那些队列里的题本来就是做过的，一排除就全空了。
             excl = g("exclude", "")
             excl_ids = [x for x in excl.split(",") if re.fullmatch(r"\d+", x.strip())][:500] if excl else []
             ea = args + excl_ids
@@ -1062,21 +1063,21 @@ class Handler(BaseHTTPRequestHandler):
                 rows = q_all("SELECT * FROM qdb.questions WHERE material_ref=? ORDER BY id LIMIT ?", (ref, size))
             elif mode == "fav":
                 rows = q_all(f"""SELECT q.* {J}
-                                WHERE q.qid IN (SELECT qid FROM favorites WHERE user_id=?){cond}{excl_clause}
-                                ORDER BY RANDOM() LIMIT ?""", (uid, uid, *ea, size))
+                                WHERE q.qid IN (SELECT qid FROM favorites WHERE user_id=?){cond}
+                                ORDER BY RANDOM() LIMIT ?""", (uid, uid, *args, size))
             elif mode == "wrongredo":
                 # 错题专项重练：只抽「待重练」的错题，随机打散
                 rows = q_all(f"""SELECT q.* {J}
-                                WHERE s.wrong>0 AND IFNULL(s.wb_status,'active')='active'{cond}{excl_clause}
-                                ORDER BY RANDOM() LIMIT ?""", (uid, *ea, size))
+                                WHERE s.wrong>0 AND IFNULL(s.wb_status,'active')='active'{cond}
+                                ORDER BY RANDOM() LIMIT ?""", (uid, *args, size))
             elif mode == "wrong":
                 rows = q_all(f"""SELECT q.* {J}
-                                WHERE s.wrong>0{cond}{excl_clause} ORDER BY s.wrong DESC, s.ease ASC LIMIT ?""",
-                             (uid, *ea, size))
+                                WHERE s.wrong>0{cond} ORDER BY s.wrong DESC, s.ease ASC LIMIT ?""",
+                             (uid, *args, size))
             elif mode == "review":
                 rows = q_all(f"""SELECT q.* {J}
-                                WHERE s.status!='new' AND s.due<=?{cond}{excl_clause}
-                                ORDER BY s.due ASC, s.ease ASC LIMIT ?""", (uid, today(), *ea, size))
+                                WHERE s.status!='new' AND s.due<=?{cond}
+                                ORDER BY s.due ASC, s.ease ASC LIMIT ?""", (uid, today(), *args, size))
             elif mode == "mix":
                 # 重复练习题优先：答错 > 遗忘(lapses) > 到期复习（此池不受 exclude 限制，刚做错的也能立刻重练）；
                 # 新题仅作补充，且排除近期已练过的，避免无意义重复。
