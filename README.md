@@ -510,9 +510,21 @@ curl -s -o /dev/null -w "%{http_code}\n" https://<你的域名>.trycloudflare.co
 curl -s -o /dev/null -w "%{http_code}\n" https://<你的域名>.trycloudflare.com/static/style.css
 ```
 
+#### 自动保活（看门狗）
+
+手动起的隧道，进程一停就没了。仓库里带了 `cloudflare/keepalive-tunnel.sh`，让助手以**后台任务**方式跑它即可：
+
+```bash
+bash cloudflare/keepalive-tunnel.sh
+```
+
+它会：进程意外退出就自动拉起（带**退避**，避免 Cloudflare 对频繁创建返回 429 限流）；域名变了就自动提取，并**把新域名同步到 README 并推送 Gitee**——不用再手工改链接。
+
+> ⚠️ 看门狗只能应对"进程被杀但沙箱还在"。**沙箱休眠/重建会连脚本一起杀掉**，那种情况它会失效；要真正稳定还是得靠云端部署。
+
 #### 关键限制（务必看清）
 
-- **临时性**：这是无账号 Quick Tunnel，官方明确**不保证可用性**；`cloudflared` 进程一停、沙箱一休眠，地址立刻失效，重启会分配一个**全新的随机域名**（本次是 `went-educational-cardiff-allow`，下次不再是它）。
+- **临时性**：这是无账号 Quick Tunnel，官方明确**不保证可用性**；`cloudflared` 进程一停、沙箱一休眠，地址立刻失效，重启会分配一个**全新的随机域名**（本次是 `the-range-moving-incentive`，下次不再是它）。
 - **依赖源站**：隧道和主地址共用同一个 `localhost:3000`；本地服务停了，两条入口**同时挂**。
 - **随沙箱生灭**：它转发的是沙箱内的端口，沙箱休眠/回收后地址就不通了——所以它只适合"当下演示"，不是部署。
 - **不要用于生产**：无 SLA、域名不可控、走海外节点。要固定域名 + 长期稳定，请用 [Cloudflare Workers 方案](#部署到-cloudflare-workers全球加速免运维) 或自建命名隧道（Named Tunnel）。
