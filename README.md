@@ -8,7 +8,6 @@
 不是题库浏览器，是间隔重复引擎——学过的题，会在你刚好要忘的那一刻回来找你。
 
 [![在线体验](https://img.shields.io/badge/🚀_在线体验_·_仅供演示-2EA043?style=for-the-badge)](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)
-[![备用地址](https://img.shields.io/badge/🔗_备用地址_·_trycloudflare-orange?style=for-the-badge)](https://the-range-moving-incentive.trycloudflare.com/)
 
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?logo=python&logoColor=white)
 ![依赖](https://img.shields.io/badge/依赖-零第三方库-brightgreen)
@@ -32,13 +31,6 @@
 - 也就是说：你可以点进去看看效果，但别把它当自己的学习环境。
 
 > 🔑 **关于访问码（sharecode）**：本演示站链接带有 `?sharecode=L6KYSY4M23`，这是 WorkBuddy 在线应用的分享访问码。请**务必带完整链接访问**——如果只复制域名根路径 `https://a2de5e308362285fb.app.workbuddy.host/`（不带分享码），会被引擎网关拦截并返回 403。首次用带码链接打开后，浏览器会记住访问凭证，之后同一浏览器内再访问就正常了。分享给别人时，记得把整条带 `?sharecode=...` 的链接一起复制过去。
-
-**🔗 备用地址（trycloudflare 临时隧道）**：`https://the-range-moving-incentive.trycloudflare.com/`
-
-- 这条地址不经过 WorkBuddy 网关，**不需要 sharecode**，打开即是同一份脑库服务；
-- 它是把沙箱里 `localhost:3000` 通过 `cloudflared` 隧道暴露到公网得到的，和上面的 `app.workbuddy.host` 指向**同一个本地服务**，页面内容逐字节一致；
-- ⚠️ **临时地址**：域名随机、进程停止或沙箱休眠即失效，重启会换新域名，仅作备用/演示，别当长期入口。
-- 想自己搭一条？见[把沙盒服务接到 trycloudflare 隧道](#把沙盒服务接到-trycloudflare-隧道备用通道)。
 
 **想要一个属于自己的稳定实例？三步，不用装任何东西：**
 
@@ -65,7 +57,6 @@
 - [记忆引擎：SM-2 怎么运作](#记忆引擎sm-2-怎么运作)
 - [多账号与隐私](#多账号与隐私)
 - [部署到 WorkBuddy 在线应用](#部署到-workbuddy-在线应用无需本机安装)
-  - [把沙盒服务接到 trycloudflare 隧道（备用通道）](#把沙盒服务接到-trycloudflare-隧道备用通道)
 - [部署到 Cloudflare Workers](#部署到-cloudflare-workers全球加速免运维)
 - [项目结构](#项目结构)
 - [运营面板（只读）](#运营面板只读)
@@ -449,87 +440,6 @@ WorkBuddy 内置浏览器预览，可以先自己刷几题确认一切正常。
 > 💡 **数据安全提示**：题库（`kaogong.db`，只读不改）与学习数据（`users.db`）自 v1.1 起分库存放——**备份只需复制 `users.db` 一个文件**，更新题库也不会碰到你的进度。
 >
 > ⚠️ 题库版权归原作者，部署后的站点**仅限个人与小范围学习交流**，请勿公开传播真题内容。
-
-### 把沙盒服务接到 trycloudflare 隧道（备用通道）
-
-`trycloudflare.com` 是 Cloudflare 提供的**免费临时隧道**：不用账号、不用域名，一条命令就能把沙箱/本机里跑的服务暴露成一个随机公网地址。本项目演示站的备用入口就是这么来的。
-
-> 🔗 本次生成的备用地址：`https://the-range-moving-incentive.trycloudflare.com/`
->
-> 它的网关是 Cloudflare（`server: cloudflare`、`cf-ray` 走海外节点），与主地址 `app.workbuddy.host`（CloudStudio 网关、国内 IP + sharecode 鉴权）是**两条独立通道**，但都指向沙箱里同一个 `localhost:3000` 服务。
-
-#### 什么时候用
-
-| 场景 | 用哪条 |
-| :--- | :--- |
-| 日常稳定访问、分享给别人 | 主地址 `app.workbuddy.host`（固定域名 + sharecode） |
-| 主地址网关异常、想验证服务本身活着 | trycloudflare 备用地址 |
-| 本地/沙箱临时调试，想让外网访问一下 | trycloudflare 隧道 |
-| 长期正式对外 | [Cloudflare Workers 方案](#部署到-cloudflare-workers全球加速免运维)，临时隧道不适合 |
-
-#### 操作步骤
-
-**① 本地把服务跑起来**（隧道只是转发，源站必须先活着）：
-
-```bash
-cd /workspace/kaogong-webapp
-PORT=3000 python3 server.py        # 监听 3000，隧道就指向它
-curl -I http://localhost:3000/     # 先确认本地 200
-```
-
-**② 安装 cloudflared**（Debian / Ubuntu）：
-
-```bash
-curl -L --output cloudflared.deb \
-  https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-sudo dpkg -i cloudflared.deb
-cloudflared --version              # 验证
-```
-
-> 🇨🇳 国内直连 GitHub 慢的话，在下载链接前套一层代理，例如 `https://gh.monlor.com/https://github.com/cloudflare/cloudflared/releases/...`。
-
-**③ 启动隧道**：
-
-```bash
-cloudflared tunnel --no-autoupdate --url http://localhost:3000
-```
-
-日志里出现这一行即为公网地址：
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│  Your quick Tunnel has been created! Visit it at:            │
-│  https://the-range-moving-incentive.trycloudflare.com    │
-└──────────────────────────────────────────────────────────────┘
-```
-
-**④ 验证**（首页和静态资源都应 200）：
-
-```bash
-curl -s -o /dev/null -w "%{http_code}\n" https://<你的域名>.trycloudflare.com/
-curl -s -o /dev/null -w "%{http_code}\n" https://<你的域名>.trycloudflare.com/static/style.css
-```
-
-#### 自动保活（看门狗）
-
-手动起的隧道，进程一停就没了。仓库里带了 `cloudflare/keepalive-tunnel.sh`，让助手以**后台任务**方式跑它即可：
-
-```bash
-bash cloudflare/keepalive-tunnel.sh
-```
-
-它会：进程意外退出就自动拉起（带**退避**，避免 Cloudflare 对频繁创建返回 429 限流）；域名变了就自动提取，并**把新域名同步到 README 并推送 Gitee**——不用再手工改链接。
-
-> ⚠️ 看门狗只能应对"进程被杀但沙箱还在"。**沙箱休眠/重建会连脚本一起杀掉**，那种情况它会失效；要真正稳定还是得靠云端部署。
-
-#### 关键限制（务必看清）
-
-- **临时性**：这是无账号 Quick Tunnel，官方明确**不保证可用性**；`cloudflared` 进程一停、沙箱一休眠，地址立刻失效，重启会分配一个**全新的随机域名**（本次是 `the-range-moving-incentive`，下次不再是它）。
-- **依赖源站**：隧道和主地址共用同一个 `localhost:3000`；本地服务停了，两条入口**同时挂**。
-- **随沙箱生灭**：它转发的是沙箱内的端口，沙箱休眠/回收后地址就不通了——所以它只适合"当下演示"，不是部署。
-- **不要用于生产**：无 SLA、域名不可控、走海外节点。要固定域名 + 长期稳定，请用 [Cloudflare Workers 方案](#部署到-cloudflare-workers全球加速免运维) 或自建命名隧道（Named Tunnel）。
-
-> 💡 一句话：**主地址和 trycloudflare 入口谁更稳？入口层主地址更稳（固定域名、国内网关），trycloudflare 是临时海外隧道；但两者都跟沙盒里的本地服务同生共死**。真正不依赖沙盒的只有云端部署。
 
 ### 素材来源与致谢
 
