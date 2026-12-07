@@ -20,8 +20,12 @@ STATE="/tmp/cf-tunnel-domain.txt"
 README_GITEE="/workspace/gitee-export/README.md"
 README_APP="/workspace/kaogong-webapp/README.md"
 INTERVAL="${KEEPALIVE_INTERVAL:-6}"
-MAX_BACKOFF=600          # 429 时最长退避 10 分钟
+MAX_BACKOFF=600          # 429 时最长退避 10 分钟（Cloudflare 限流窗口可能更长，属正常）
 PROVISION_WAIT=12        # 启动后等待隧道分配域名的时间
+
+# 注意：Cloudflare 对无账号 Quick Tunnel 的创建频率有限流（429）。
+# 短时间内反复重建会触发它，且窗口可能长达十几分钟——这就是为什么
+# 本脚本必须退避、且不要手动频繁 kill 隧道去"测试"。限流结束后会自动恢复。
 
 log() { echo "[$(date -u +'%Y-%m-%d %H:%M:%S')Z] $*"; }
 
