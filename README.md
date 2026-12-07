@@ -7,7 +7,7 @@
 **把 27,506 道行测真题，变成一台听话的记忆机器。**
 不是题库浏览器，是间隔重复引擎——学过的题，会在你刚好要忘的那一刻回来找你。
 
-[![在线体验](https://img.shields.io/badge/🚀_在线体验_·_仅供演示-2EA043?style=for-the-badge)](https://a2de5e308362285fb.app.workbuddy.host/)
+[![在线体验](https://img.shields.io/badge/🚀_在线体验_·_仅供演示-2EA043?style=for-the-badge)](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)
 
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?logo=python&logoColor=white)
 ![依赖](https://img.shields.io/badge/依赖-零第三方库-brightgreen)
@@ -29,6 +29,8 @@
 - 它跑在 WorkBuddy 沙箱上，**服务器资源有限，无法支撑多人同时在线**；人多时页面会明显卡顿，甚至打不开；
 - 演示数据随时可能被清空或重置，**不适合存放正式学习进度**；
 - 也就是说：你可以点进去看看效果，但别把它当自己的学习环境。
+
+> 🔑 **关于访问码（sharecode）**：本演示站链接带有 `?sharecode=L6KYSY4M23`，这是 WorkBuddy 在线应用的分享访问码。请**务必带完整链接访问**——如果只复制域名根路径 `https://a2de5e308362285fb.app.workbuddy.host/`（不带分享码），会被引擎网关拦截并返回 403。首次用带码链接打开后，浏览器会记住访问凭证，之后同一浏览器内再访问就正常了。分享给别人时，记得把整条带 `?sharecode=...` 的链接一起复制过去。
 
 **想要一个属于自己的稳定实例？三步，不用装任何东西：**
 
@@ -55,6 +57,7 @@
 - [记忆引擎：SM-2 怎么运作](#记忆引擎sm-2-怎么运作)
 - [多账号与隐私](#多账号与隐私)
 - [部署到 WorkBuddy 在线应用](#部署到-workbuddy-在线应用无需本机安装)
+- [部署到 Cloudflare Workers](#部署到-cloudflare-workers全球加速免运维)
 - [项目结构](#项目结构)
 - [运营面板（只读）](#运营面板只读)
 - [配置](#配置)
@@ -76,7 +79,7 @@
 
 ## 快速开始
 
-> 🚀 **不想安装？** [先打开线上版体验一下](https://a2de5e308362285fb.app.workbuddy.host/)——注册账号或点「游客模式」，10 秒开刷。觉得好用再回来自建，数据完全本地。
+> 🚀 **不想安装？** [先打开线上版体验一下](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)——注册账号或点「游客模式」，10 秒开刷。觉得好用再回来自建，数据完全本地。
 
 ```bash
 git clone https://gitee.com/jangviktor/GongkaoNaoku.git   # Gitee（国内速度推荐）
@@ -376,7 +379,7 @@ OPS_TOKEN="改成你自己的至少16位随机串" python3 server.py
 
 本项目除了在本地跑，还可以一键部署为 **WorkBuddy 在线应用**：部署后获得一个独立公开网址，同学、研友浏览器打开即用——**不必人人装 Python、不必各自拷题库**，所有学习数据存服务端按账号隔离。
 
-> 💚 本项目自己就跑着一个这样的线上实例——[点此体验](https://a2de5e308362285fb.app.workbuddy.host/)，你部署完成后的效果就是它这样。
+> 💚 本项目自己就跑着一个这样的线上实例——[点此体验](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)，你部署完成后的效果就是它这样。
 >
 > ⚠️ 但请注意：**这个演示站仅供演示，不建议长期使用**。它和其他在线应用一样跑在 WorkBuddy 沙箱上，
 > 服务器资源有限，**多人同时使用会造成明显卡顿**；演示数据也可能被随时重置。
@@ -491,6 +494,118 @@ WorkBuddy 内置浏览器预览，可以先自己刷几题确认一切正常。
 </details>
 
 <p align="center">🙏 <b>特别致谢 <a href="https://github.com/ERRRC/xingcezhenti">ERRRC</a> 及该项目的所有贡献者</b><br>正是这份真题齐全、图片本地化、结构规整的开放题库，才有了本应用 27,506 张可复习的深度卡片。</p>
+
+## 部署到 Cloudflare Workers（全球加速、免运维）
+
+除了本地运行和 WorkBuddy 在线应用，本项目还可以部署到 **Cloudflare Workers + D1**：一套跑在 Cloudflare 全球边缘节点上的方案，无需自己的服务器，免费额度足够个人和小范围学习使用，访问速度比沙箱托管的演示站更快更稳。
+
+> ⚠️ **这是一条进阶路线**。本节是把本项目真实迁移到 Cloudflare 的完整过程还原，包含所有踩过的坑和解决办法。仓库的 `cloudflare/` 目录已备好全部适配代码，你可以直接用；如果要从零改造，按下面的步骤走即可。
+
+### 它是怎么运作的
+
+原生 `server.py` 是同步 `sqlite3` 风格、跑在本机上的。Cloudflare 的 Python Worker 跑在 Pyodide（浏览器里的 Python）上，数据库是 D1（基于 SQLite 的云端数据库），两者不能直接对接。适配层解决了这个差异：
+
+| 组件 | 作用 |
+| :--- | :--- |
+| `worker.py` | Worker 入口，把 HTTP 请求转给 `server.py` 的业务方法，复用 1691 行业务逻辑几乎不改 |
+| `d1shim.py` | 用 Pyodide 的 `run_sync`（JSPI）把 D1 的异步 API 同步化，让同步 `sqlite3` 代码透明运行 |
+| `compat.py` | 补上 Pyodide 缺失的 `hashlib.pbkdf2_hmac`（密码哈希），用 JS Web Crypto 实现 |
+| `assets.py` | 把前端静态资源内嵌成 Python 常量——Worker **不会**打包 `.css/.js`，只能这样带进去 |
+| `gen_assets.py` | 从 `static/` 重新生成 `assets.py`（改了前端就要重跑） |
+
+> 两个 SQLite 库（`kaogong.db` + `users.db`）要**合并成一个 D1 库**：D1 不支持 `ATTACH` 跨库查询，SQL 里的 `qdb.` 前缀由 shim 自动去掉。
+
+### 部署步骤
+
+**① 准备账号与凭证**
+
+- 注册 [Cloudflare](https://dash.cloudflare.com) 账号（免费即可）。
+- 创建一个 **API Token**：My Profile → API Tokens → Create Token，用「Edit Cloudflare Workers」模板，额外加上 D1 的编辑权限。把 token 记好。
+- 找到你的 **Account ID**（Dashboard 右侧栏能看到）。
+
+> 🔐 安全提醒：token 只在命令里用环境变量传入，**不要写进任何文件**，泄露了立刻去后台吊销重建。
+
+**② 创建 D1 数据库并建表**
+
+```bash
+export CLOUDFLARE_API_TOKEN='<你的token>'
+export CLOUDFLARE_ACCOUNT_ID='<你的Account ID>'
+
+npx wrangler d1 create kaogong        # 记下返回的 database_id
+```
+
+把 `cloudflare/wrangler.toml` 里的 `database_id` 换成上一步的 ID。然后建表：
+
+```bash
+npx wrangler d1 execute kaogong --remote --file=cloudflare/schema.sql
+```
+
+**③ 迁移题库数据（最大的一步）**
+
+题库 27,506 道、约 140MB，D1 对**单条 SQL 语句**有长度限制（多行拼一条 `INSERT` 会报 `statement too long`），所以要用「每行一条 INSERT」的分批文件并发导入：
+
+```bash
+python3 cloudflare/gen_d1_migration.py          # 生成分批 SQL 到 d1_out/
+# 逐个导入（可并发，10 个一批）
+npx wrangler d1 execute kaogong --remote --file=d1_out/data_questions_000.sql
+# ... 其余文件同理
+```
+
+> ⚠️ **免费额度警告**：D1 免费版每天有写入行数上限。一次性导入十几万行会**用光当天额度**，导致当天注册/登录写不进数据——**UTC 午夜（北京时间早 8 点）自动恢复**。导入是**一次性**的，之后正常答题用量远达不到上限。
+
+**④ 部署 Worker**
+
+```bash
+cd cloudflare
+npx wrangler deploy
+```
+
+成功后会给出公网链接，形如 `https://kaogong-naoku.<你的子域>.workers.dev`，打开即可用。
+
+**⑤ 自定义域名（可选但推荐）**
+
+`workers.dev` 这个官方域名在部分地区访问不稳定。在 Worker 详情页 → Settings → Domains & Routes 绑一个自己的域名，访问更快更稳。
+
+### 踩坑记录（从零改造必读）
+
+这些是实际迁移时逐个定位并解决的问题，按现象查即可：
+
+| 现象 | 根因 | 解决 |
+| :--- | :--- | :--- |
+| 上传包 150MB 启动失败 | Python Worker 把目录里所有 `.py/.sql` 都当模块打包 | 迁移数据文件移到部署目录外 |
+| 打开只有裸 HTML，CSS/JS 404 | Worker 不打包普通资源文件 | 用 `gen_assets.py` 内嵌成 `assets.py` |
+| POST 接口 500 | 这个 SDK 里 `request.body()` 不是方法 | 用 `await request.bytes()` |
+| 写操作不生效 | D1 写要用 `.run()`，读用 `.all()` | 兼容层按 SQL 类型分流 |
+| 带 `?token=` 的接口全 401 | 传给 Handler 的路径丢了 query string | 传完整 path（含 query） |
+| 登录永远「用户名或密码错误」、前端报 `Unexpected token '<'` | Pyodide 缺 `hashlib.pbkdf2_hmac`，登录时 Worker 崩溃返回 HTML 错误页 | `compat.py` 用 Web Crypto 补上 |
+| 登录仍报 1101 | Cloudflare Web Crypto 的 PBKDF2 **单次迭代上限 10 万**，本项目用 20 万；纯 Python 循环 20 万次超 CPU 限额 | 迭代次数统一降到 **99999**（见下） |
+
+> 📌 **密码哈希迭代次数**：因为上面的 10 万上限，`cloudflare/server.py` 里生成的哈希用 **99999** 次迭代，`pw_verify` 也会把老哈希的迭代数钳制到 99999。这意味着**用旧版（20 万次）哈希注册的账号需要重置一次密码哈希**才能登录；学习数据不受影响。新部署没有这个问题。
+
+### 本地开发调试
+
+```bash
+# 用本地 D1 跑，需先给本地库导入数据
+npx wrangler d1 execute kaogong --local --file=cloudflare/schema.sql
+npx wrangler d1 execute kaogong --local --file=<数据文件>
+uv run pywrangler dev --port 8900
+```
+
+> 🐛 本地调试有个坑：测试完要把 `wrangler cli.js dev` **父进程**杀干净，否则 `workerd` 子进程会被反复拉起、占用端口，导致你以为代码没生效。
+
+### Cloudflare 方案 vs 其他方案
+
+| | 本地自托管 | WorkBuddy 在线部署 | Cloudflare Workers |
+| :--- | :--- | :--- | :--- |
+| 适合谁 | 只有自己用 | 快速分享演示 | 长期正式使用 |
+| 安装 | Python 3.8+ | 零安装 | 零安装 |
+| 数据位置 | 本机 SQLite | 沙箱服务端 SQLite | Cloudflare D1（全球边缘） |
+| 访问速度 | 本机 | 沙箱，多人共用会卡 | 全球加速，稳定 |
+| 成本 | 免费 | 免费 | 免费额度足够个人用 |
+| 维护 | 自己维护 | 无需维护 | 无需维护 |
+| 复杂度 | 低 | 极低 | 较高（一次性迁移） |
+
+> 💡 三者的数据**相互独立**：本地的 `users.db`、WorkBuddy 沙箱的数据、Cloudflare D1 是三套，学习进度不会自动同步。选一个长期用即可。
 
 ## 题库数据从哪来（已随仓库提供）
 

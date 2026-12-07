@@ -1,0 +1,6 @@
+# 本地迁移产物与状态（绝不能入库）
+d1_out/
+.wrangler/
+.venv/
+__pycache__/
+*.pyc

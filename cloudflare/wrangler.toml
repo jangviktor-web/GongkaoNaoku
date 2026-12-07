@@ -1,0 +1,9 @@
+name = "kaogong-naoku"
+main = "worker.py"
+compatibility_date = "2026-12-07"
+compatibility_flags = ["python_workers", "nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kaogong"
+database_id = "3fa67a16-d519-497b-9246-b670e0f605eb"
