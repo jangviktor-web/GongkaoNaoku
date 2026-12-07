@@ -8,7 +8,7 @@
 不是题库浏览器，是间隔重复引擎——学过的题，会在你刚好要忘的那一刻回来找你。
 
 [![在线体验](https://img.shields.io/badge/🚀_在线体验_·_仅供演示-2EA043?style=for-the-badge)](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)
-[![备用地址](https://img.shields.io/badge/🔗_备用地址_·_trycloudflare-orange?style=for-the-badge)](https://went-educational-cardiff-allow.trycloudflare.com/)
+[![备用地址](https://img.shields.io/badge/🔗_备用地址_·_trycloudflare-orange?style=for-the-badge)](https://guild-contribution-morning-toolbar.trycloudflare.com/)
 
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?logo=python&logoColor=white)
 ![依赖](https://img.shields.io/badge/依赖-零第三方库-brightgreen)
@@ -33,7 +33,7 @@
 
 > 🔑 **关于访问码（sharecode）**：本演示站链接带有 `?sharecode=L6KYSY4M23`，这是 WorkBuddy 在线应用的分享访问码。请**务必带完整链接访问**——如果只复制域名根路径 `https://a2de5e308362285fb.app.workbuddy.host/`（不带分享码），会被引擎网关拦截并返回 403。首次用带码链接打开后，浏览器会记住访问凭证，之后同一浏览器内再访问就正常了。分享给别人时，记得把整条带 `?sharecode=...` 的链接一起复制过去。
 
-**🔗 备用地址（trycloudflare 临时隧道）**：`https://went-educational-cardiff-allow.trycloudflare.com/`
+**🔗 备用地址（trycloudflare 临时隧道）**：`https://guild-contribution-morning-toolbar.trycloudflare.com/`
 
 - 这条地址不经过 WorkBuddy 网关，**不需要 sharecode**，打开即是同一份脑库服务；
 - 它是把沙箱里 `localhost:3000` 通过 `cloudflared` 隧道暴露到公网得到的，和上面的 `app.workbuddy.host` 指向**同一个本地服务**，页面内容逐字节一致；
@@ -454,7 +454,7 @@ WorkBuddy 内置浏览器预览，可以先自己刷几题确认一切正常。
 
 `trycloudflare.com` 是 Cloudflare 提供的**免费临时隧道**：不用账号、不用域名，一条命令就能把沙箱/本机里跑的服务暴露成一个随机公网地址。本项目演示站的备用入口就是这么来的。
 
-> 🔗 本次生成的备用地址：`https://went-educational-cardiff-allow.trycloudflare.com/`
+> 🔗 本次生成的备用地址：`https://guild-contribution-morning-toolbar.trycloudflare.com/`
 >
 > 它的网关是 Cloudflare（`server: cloudflare`、`cf-ray` 走海外节点），与主地址 `app.workbuddy.host`（CloudStudio 网关、国内 IP + sharecode 鉴权）是**两条独立通道**，但都指向沙箱里同一个 `localhost:3000` 服务。
 
@@ -499,7 +499,7 @@ cloudflared tunnel --no-autoupdate --url http://localhost:3000
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  Your quick Tunnel has been created! Visit it at:            │
-│  https://went-educational-cardiff-allow.trycloudflare.com    │
+│  https://guild-contribution-morning-toolbar.trycloudflare.com    │
 └──────────────────────────────────────────────────────────────┘
 ```
 
