@@ -22,6 +22,19 @@
 
 </div>
 
+## 🎬 动态演示
+
+> 以下动图为[线上演示站](https://a2de5e308362285fb.app.workbuddy.host/?sharecode=L6KYSY4M23)实机录制（游客模式，暗色主题），点击任意一张可查看大图。想亲自试？点上方「在线体验」10 秒开刷。
+
+| | |
+| :---: | :---: |
+| **🚪 游客模式进入 — 免注册直达总览面板**<br>27,506 道真题、今日待复习与六模块进度一屏看清 | **✍️ 开始练习 — 选范围、逐题作答**<br>点击选项即时判分，对错高亮一目了然 |
+| [![游客模式进入总览面板](docs/demo/demo-1-dashboard.webp)](docs/demo/demo-1-dashboard.webp) | [![开始练习逐题作答](docs/demo/demo-2-practice.webp)](docs/demo/demo-2-practice.webp) |
+| **🧠 解析与自评 — 记住多少，你说了算**<br>官方解析看完四档自评，SM-2 自动安排下次复习 | **🔍 真题浏览 — 27,506 题全量检索**<br>按模块 / 大类 / 地区 / 年份 / 考点层层筛选 |
+| [![解析与记忆自评](docs/demo/demo-3-review.webp)](docs/demo/demo-3-review.webp) | [![真题浏览筛选](docs/demo/demo-4-browse.webp)](docs/demo/demo-4-browse.webp) |
+| **🧭 考点导航 — 同类考法横向打通**<br>按考点聚合题量，附解题套路与同类特征 | **⏱️ 模拟考试 — 限时整卷、交卷判分**<br>倒计时 + 题号跳转，成绩按记忆曲线记录 |
+| [![考点导航](docs/demo/demo-5-kadian.webp)](docs/demo/demo-5-kadian.webp) | [![模拟考试限时作答](docs/demo/demo-6-exam.webp)](docs/demo/demo-6-exam.webp) |
+
 ## ⚠️ 关于演示站
 
 本项目有一个线上演示站，**仅供演示，不建议长期使用**：
@@ -47,6 +60,7 @@
 
 ## 目录
 
+- [🎬 动态演示](#-动态演示)
 - [更新日志](#更新日志)
 - [关于演示站](#关于演示站)
 - [为什么不是直接刷题](#为什么不是直接刷题)
