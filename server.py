@@ -403,6 +403,13 @@ def ensure_tables():
         grade INTEGER,
         UNIQUE(user_id, attempt_key));
     CREATE INDEX IF NOT EXISTS idx_attempts_pending ON attempts(user_id, graded);
+    -- 排雷批2：模考交卷幂等键（同一 exam_key 只判分/写入一次，重复提交返回原结果）
+    CREATE TABLE IF NOT EXISTS exam_submissions(
+        exam_key TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        result TEXT NOT NULL,
+        ts TEXT,
+        PRIMARY KEY(user_id, exam_key));
     """)
     # 第二批四主题：账号级主题偏好（游客也存，本地无痕；跨设备凭账号同步）
     try:
@@ -1765,9 +1772,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "invalid grade", "valid": list(VALID_GRADES)})
         uid = need_uid(p.get("token"))
         akey = (p.get("attempt_key") or "").strip()
+        # 排雷批2：无 attempt_key 的自评一律拒绝——否则前端可跳过作答直接 POST grade=5
+        # 刷 SRS/错题本。正常作答路径（doGrade/待自评补评/超时）都带 attempt_key；
+        # 模考走 /api/exam/submit 服务端判分，不经过此接口。
+        if not akey:
+            return self._send(400, {"error": "自评必须提供 attempt_key（请先作答）"})
         timeout = 1 if p.get("timeout") else 0
         choice = (p.get("choice") or "").strip()[:4].upper() or None
-        actual_correct = None   # 无 attempt 时由 _apply_grade 退回 grade 判定（兼容旧调用）
+        actual_correct = None
         eqid = resolve_qid(qid_int)
         if not eqid:
             return self._send(404, {"error": "no such question"})
@@ -1809,6 +1821,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "no question"})
         uid = need_uid(p.get("token"))
         text = (p.get("text") or "").strip()
+        # 排雷批2：笔记长度上限 2000 字符，超长 400 不落库
+        if len(text) > 2000:
+            return self._send(400, {"error": "笔记最多 2000 字"})
         with _LOCK:
             if text:
                 db().execute("INSERT OR REPLACE INTO notes(qid,user_id,text,updated) VALUES(?,?,?,?)",
@@ -1872,37 +1887,93 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True, "status": status})
 
     def api_exam_submit(self, p):
-        items = p.get("items") or []
-        title = (p.get("title") or "模拟考试").strip()[:40]
-        duration = int(p.get("duration") or 0)
+        # 排雷批2：信任边界——服务端按题库答案判分 + 卷级幂等 + 输入校验。
+        # 前端只提交每题 choice（A/B/C/D），correct/得分/SRS/错题本全由服务端算，
+        # 伪造 correct 字段一律忽略。
         uid = need_uid(p.get("token"))
-        total = len(items); correct = 0
-        eqids = [resolve_qid(int(it.get("id", 0) or 0)) for it in items]
-        # 未作答的题（answered=False）只算 0 分，且**不碰**SRS/错题本/记忆曲线：
-        # 交卷前先按题给 SRS 补行是老逻辑，会把没做的题也建成"待复习"行并计入统计，
-        # 这里只给真正作答过的题补行。
-        # answered 缺省按「已作答」处理，兼容旧前端/外部调用（老逻辑全部计分），
-        # 只有显式传 answered=False 才视为未作答。
-        answered_flags = [it.get("answered") is not False and it.get("answered") != 0
-                          for it in items]
-        ensure_srs_rows(uid, [q for q, a in zip(eqids, answered_flags) if q and a])
+
+        # --- 输入校验：exam_key 幂等键（UUID）---
+        ekey = (p.get("exam_key") or "").strip()
+        if not ekey or not _UUID_RE.match(ekey):
+            return self._send(400, {"error": "invalid exam_key"})
+
+        # --- 输入校验：items 必须是数组，条数 1~200，题量一致 ---
+        items = p.get("items")
+        if not isinstance(items, list) or not (1 <= len(items) <= 200):
+            return self._send(400, {"error": "items 必须是 1~200 条的数组"})
+        try:
+            title = (p.get("title") or "模拟考试").strip()[:40]
+            duration = int(p.get("duration") or 0)
+        except (TypeError, ValueError):
+            return self._send(400, {"error": "invalid duration"})
+        if duration < 0 or duration > 86400:
+            return self._send(400, {"error": "duration 超出范围"})
+
+        # --- 幂等检查：同 exam_key 已交过 → 直接返回原结果，不重复判分/写库 ---
+        prior = q_one("SELECT result FROM exam_submissions WHERE user_id=? AND exam_key=?", (uid, ekey))
+        if prior:
+            try:
+                result = json.loads(prior["result"])
+            except Exception:
+                result = {}
+            return self._send(200, {**result, "duplicate": True})
+
+        # --- 逐题解析 + choice 合法值校验 + id 存在性 + 去重 ---
+        parsed = []   # (eqid, choice_or_None, answer, timeout)
+        seen = set()
+        for it in items:
+            if not isinstance(it, dict):
+                return self._send(400, {"error": "item 格式非法"})
+            try:
+                id_int = int(it.get("id", 0) or 0)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "item id 非法"})
+            eqid = resolve_qid(id_int)
+            if not eqid:
+                return self._send(404, {"error": "题目不存在"})
+            if eqid in seen:
+                return self._send(400, {"error": "交卷题目重复"})
+            seen.add(eqid)
+            # 服务端按题库答案判分：读 answer（A/B/C/D）
+            row = q_one("SELECT answer FROM qdb.questions WHERE id=?", (id_int,))
+            answer = (row["answer"] or "").strip().upper() if row else ""
+            raw_choice = it.get("choice")
+            # 未作答：choice 缺省/空 → 记 None；显式 answered=False 也视为未作答
+            answered = (it.get("answered") is not False and it.get("answered") != 0
+                        and raw_choice not in (None, ""))
+            choice = None
+            if answered:
+                if not isinstance(raw_choice, str):
+                    return self._send(400, {"error": "choice 非法"})
+                choice = raw_choice.strip().upper()
+                if choice not in ("A", "B", "C", "D"):
+                    return self._send(400, {"error": "choice 必须是 A/B/C/D"})
+            # 伪造的 it['correct'] 完全忽略；正确与否只按 choice==answer
+            correct_calc = 1 if (answered and answer and choice == answer) else 0
+            parsed.append((eqid, choice, answered, correct_calc, 1 if it.get("timeout") else 0))
+
+        total = len(parsed)
+        correct = sum(1 for (e, ch, an, c, to) in parsed if c)
+        # 只给真正作答的题补 SRS 行，未作答的不碰 SRS/错题本
+        ensure_srs_rows(uid, [e for e, ch, an, c, to in parsed if an])
+
         with _LOCK:
-            for it, eqid, answered in zip(items, eqids, answered_flags):
-                if not eqid:
-                    continue
-                ok = bool(it.get("correct"))
-                if ok and answered:
-                    correct += 1
+            for eqid, choice, answered, correct_calc, timeout in parsed:
                 if not answered:
-                    continue          # 未作答：不写评分、不写 reviews、不动 due/错题本
-                self._apply_grade(eqid, 4 if ok else 1, uid, 1 if it.get("timeout") else 0)
+                    continue
+                # grade 只决定 SRS 间隔；对错由服务端判分结果 correct_calc 决定（actual_correct）
+                self._apply_grade(eqid, 4 if correct_calc else 1, uid, timeout, choice, correct_calc)
             score = round(correct / total * 100, 1) if total else 0
             db().execute("""INSERT INTO exam_history(title,total,correct,score,duration,ts,user_id)
                             VALUES(?,?,?,?,?,?,?)""", (title, total, correct, score, duration, now(), uid))
+            result = {"ok": True, "total": total, "correct": correct, "score": score,
+                      "answered": sum(1 for e, ch, an, c, to in parsed if an),
+                      "blank": sum(1 for e, ch, an, c, to in parsed if not an)}
+            # 幂等落库：与判分/历史写入同一事务，保证一致
+            db().execute("INSERT INTO exam_submissions(exam_key,user_id,result,ts) VALUES(?,?,?,?)",
+                         (ekey, uid, json.dumps(result, ensure_ascii=False), now()))
             db().commit()
-        return self._send(200, {"ok": True, "total": total, "correct": correct, "score": score,
-                                "answered": sum(1 for a in answered_flags if a),
-                                "blank": sum(1 for a in answered_flags if not a)})
+        return self._send(200, result)
 
 
     # ---------- 账号：注册 / 登录 / 退出 / 密码 ----------

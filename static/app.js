@@ -4,7 +4,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = '20261213f';
+const APP_VER = '20261213g';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -1663,7 +1663,7 @@ function saveExamDraft() {
     // 只存恢复所需的最小集：整卷卡片 + 已答 + 当前题号 + 绝对截止时间（保证倒计时按真实时间走）
     localStorage.setItem(EXAM_KEY, JSON.stringify({
       title: E.title, items: E.items, cur: E.cur, total: E.total,
-      deadline: E.deadline, minutes: E.minutes, savedAt: Date.now(),
+      deadline: E.deadline, minutes: E.minutes, examKey: E.examKey, savedAt: Date.now(),
     }));
   } catch (e) { /* 隐私模式/超配额时静默降级，不影响作答 */ }
 }
@@ -1683,6 +1683,7 @@ function resumeExamDraft(o) {
     items: o.items, cur: Math.min(o.cur || 0, o.items.length - 1), total: o.items.length,
     deadline: o.deadline, minutes: o.minutes || 15,
     submitted: false, title: o.title || '模考',
+    examKey: o.examKey || uuidv4(),   // 排雷批2：老草稿无幂等键时补生成
   };
   state._inExamView = true;
   saveExamDraft();
@@ -1781,6 +1782,7 @@ async function startExam(cfg) {
     cur: 0, total: res.cards.length,
     deadline: Date.now() + cfg.minutes * 60 * 1000,
     minutes: cfg.minutes, submitted: false, title: (cfg.module || '全模块') + ' 模考',
+    examKey: uuidv4(),   // 排雷批2：卷级幂等键，草稿持久化，重复交卷不双计
     cfg: { module: cfg.module || '', category: cfg.category || '', n: cfg.n, minutes: cfg.minutes },
   };
   // 记住最近一次模考配置：「再来一卷」沿用原卷题量/时长，不退回默认 10 题。
@@ -1887,13 +1889,20 @@ async function examSubmit(auto) {
   E.submitted = true; clearInterval(E.timer);
   clearExamDraft();   // 已交卷，草稿作废
   const used = Math.round((E.minutes * 60 * 1000 - Math.max(0, E.deadline - Date.now())) / 1000);
-  // answered=false 的题交给后端一律跳过（不计分、不写 SRS/错题本），得分分母仍是全卷题数。
+  // 排雷批2：只提交 choice，判分/得分/SRS/错题本全部由服务端按题库答案算；
+  // 不再传 correct（伪造无效），也不依赖前端缓存的 card.answer。
   const items = E.items.map(x => ({
     id: x.card.id,
     answered: !!x.chosen,
-    correct: !!(x.chosen && x.chosen === x.card.answer),
+    choice: x.chosen || '',
   }));
-  let res; try { res = await POST('/api/exam/submit', { title: E.title, duration: used, items }); } catch (e) { return fatal(e); }
+  let res; try {
+    res = await POST('/api/exam/submit', { title: E.title, duration: used, items, exam_key: E.examKey });
+  } catch (e) { return fatal(e); }
+  if (!res || res.ok !== true) {   // 排雷批2：服务端拒绝（非法交卷）要提示，不假装成功
+    E.submitted = false;
+    return fatal('交卷失败：' + ((res && res.error) || '服务端拒绝'));
+  }
   const answered = E.items.filter(x => x.chosen).length;
   app.innerHTML = `
   <div class="exam-result card">
