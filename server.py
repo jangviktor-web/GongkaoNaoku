@@ -1216,7 +1216,16 @@ class Handler(BaseHTTPRequestHandler):
             mods = q_all("SELECT module, COUNT(*) n FROM qdb.questions GROUP BY module ORDER BY n DESC")
             cats = q_all("SELECT module, category, COUNT(*) n FROM qdb.questions GROUP BY module,category ORDER BY n DESC")
             total = q_one("SELECT COUNT(*) n FROM qdb.questions")["n"]
-            return self._send(200, {"total": total, "modules": mods, "categories": cats, "today": today()})
+            # 提速第1批：顺带带上登录态，前端 boot 不再单独请求 /api/auth/me，
+            # 首屏少一次公网往返（WorkBuddy 代理下每次约 80~136ms）。
+            # 用 auth_uid（不抛异常）而非 need_uid，未登录/失效统一返回 {"ok": False}。
+            _uid = auth_uid(g("token"))
+            _me = {"ok": False}
+            if _uid:
+                _u = q_one("SELECT id,name,username,anon,IFNULL(theme,'') theme FROM users WHERE id=?", (_uid,))
+                if _u:
+                    _me = {"ok": True, "user": dict(_u)}
+            return self._send(200, {"total": total, "modules": mods, "categories": cats, "today": today(), "me": _me})
 
         if path == "/api/stats":
             t = today(); uid = need_uid(g("token"))

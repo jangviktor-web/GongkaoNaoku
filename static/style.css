@@ -270,14 +270,17 @@ html[data-theme="dark"] img[src*="90-%E5%9B%BE%E7%89%87/%E5%85%AC%E5%BC%8F%E5%9B
 .grade button{flex:1;min-width:110px;padding:13px;border-radius:11px;border:1.5px solid var(--line);
   background:var(--panel);color:var(--txt);font-weight:700;font-size:14.5px;cursor:pointer;transition:.12s}
 .grade button:hover{transform:translateY(-2px)}
-.grade .g-again{border-color:var(--bad);color:#fecaca}.grade .g-again:hover{background:rgba(239,68,68,.15)}
-.grade .g-hard{border-color:var(--warn);color:#fde68a}.grade .g-hard:hover{background:rgba(245,158,11,.15)}
-.grade .g-good{border-color:var(--brand);color:#bfdbfe}.grade .g-good:hover{background:rgba(59,130,246,.15)}
-.grade .g-easy{border-color:var(--ok);color:#bbf7d0}.grade .g-easy:hover{background:rgba(34,197,94,.15)}
-html[data-theme="light"] .grade .g-again{color:#b91c1c}
-html[data-theme="light"] .grade .g-hard{color:#b45309}
-html[data-theme="light"] .grade .g-good{color:#1d4ed8}
-html[data-theme="light"] .grade .g-easy{color:#15803d}
+/* 四主题修正：按钮文字默认用深色字（适配 A/C/D 三个浅色主题），
+   仅深色主题 B 覆盖为浅色字。旧版只写 data-theme="light" 导致浅色主题 A/C/D
+   继承深色主题的浅字，在浅背景上几乎看不清（待自评页四按钮反馈）。 */
+.grade .g-again{border-color:var(--bad);color:#b91c1c}.grade .g-again:hover{background:rgba(239,68,68,.15)}
+.grade .g-hard{border-color:var(--warn);color:#b45309}.grade .g-hard:hover{background:rgba(245,158,11,.15)}
+.grade .g-good{border-color:var(--brand);color:#1d4ed8}.grade .g-good:hover{background:rgba(59,130,246,.15)}
+.grade .g-easy{border-color:var(--ok);color:#15803d}.grade .g-easy:hover{background:rgba(34,197,94,.15)}
+html[data-theme="B"] .grade .g-again{color:#fecaca}
+html[data-theme="B"] .grade .g-hard{color:#fde68a}
+html[data-theme="B"] .grade .g-good{color:#bfdbfe}
+html[data-theme="B"] .grade .g-easy{color:#bbf7d0}
 .grade small{display:block;font-weight:400;color:var(--muted);font-size:11px;margin-top:3px}
 .answer-line{font-size:16px;font-weight:800;margin:14px 0}
 .answer-line.right{color:var(--ok)}.answer-line.wrong{color:var(--bad)}

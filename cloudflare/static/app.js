@@ -4,7 +4,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = '20261023r';
+const APP_VER = '20261213b';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -905,10 +905,14 @@ async function doAnswer(key) {
   stopLimitTimer();
   S.chosen = key;
   if (!S.attemptKey) S.attemptKey = uuidv4();
-  try {
-    const res = await POST('/api/answer', { id: c.id, choice: key, attempt_key: S.attemptKey });
-    if (typeof res.correct === 'number') S.correct = res.correct;
-  } catch (e) { }
+  // 提速第1批：判分落库与拉完整解析互不依赖，并行发出省一次公网往返。
+  // answerP 失败静默降级（同原 try/catch）；cardP 失败仍走 fatal（同原逻辑）。
+  let card = null, cardErr = null;
+  const answerP = POST('/api/answer', { id: c.id, choice: key, attempt_key: S.attemptKey })
+    .then(res => { if (typeof res.correct === 'number') S.correct = res.correct; }).catch(() => {});
+  const cardP = API('/api/question?id=' + c.id)
+    .then(d => { card = d; }).catch(e => { cardErr = e; });
+  await answerP;   // 判分一回来就更新计数，解析在后台并行拉取（总耗时 = 两者较慢者）
   // 计数即时更新：以 attemptKey 判重（每题一个 UUID，天然幂等），
   // 不依赖 counted 布尔——避免任何路径漏重置导致答对方向漏计。
   if (S.countedKey !== S.attemptKey) {
@@ -921,7 +925,9 @@ async function doAnswer(key) {
   const pr = document.getElementById('pp-right'), pw = document.getElementById('pp-wrong');
   if (pr) pr.textContent = S.tally.right;
   if (pw) pw.textContent = S.tally.wrong;
-  try { const d = await API('/api/question?id=' + c.id); S.full = d.card; } catch (e) { S.answering = false; return fatal(e); }
+  await cardP;
+  if (cardErr) { S.answering = false; return fatal(cardErr); }
+  S.full = card ? card.card : undefined;   // 与原 `S.full = d.card` 一致（401 时 d={} 也不 fatal）
   S.phase = 'answer'; S.answering = false; S.recallCard = null;
   refreshSide(null, true);   // 收尾2：侧栏统计即时刷新（今日已练计入 attempt）
   renderOptions();
@@ -2336,9 +2342,12 @@ async function doDeleteUser() {
   }
   try { BOOT = await API('/api/bootstrap'); } catch (e) { return fatal('后端未就绪：' + e); }
 
-  // 判断是否已登录：未登录则显示登录 / 注册界面
-  let me = { ok: false };
-  try { me = await authFetch('/api/auth/me').then(r => r.json()); } catch (e) { }
+  // 提速第1批：登录态随 bootstrap 一并返回，首屏少一次公网往返。
+  // 兼容旧后端（bootstrap 尚无 me 字段）时回退到 /api/auth/me。
+  let me = BOOT.me || { ok: false };
+  if (BOOT.me === undefined) {
+    try { me = await authFetch('/api/auth/me').then(r => r.json()); } catch (e) { }
+  }
   if (me && me.ok && me.user) {
     ME = me.user;
     // 四主题：账号偏好优先（跨设备同步）；账号没设过则保留本地偏好。
