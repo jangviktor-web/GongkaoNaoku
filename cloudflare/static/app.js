@@ -4,7 +4,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = '20261213d';
+const APP_VER = '20261213e';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -658,7 +658,11 @@ async function startSession(cfg) {
   loading('拉取题目…');
   const p = new URLSearchParams();
   p.set('mode', cfg.mode); p.set('size', cfg.size || '20');
-  if (cfg.mode !== 'exam') p.set('exclude', loadSeen().join(','));
+  // exclude 只用于新题去重；复习/错题/收藏队列里的题本来就是做过的，
+  // 传了会把自己全过滤掉（Issue #1 第2点：统计有题但点进去空）。
+  if (cfg.mode === 'mix' || cfg.mode === 'new' || cfg.mode === 'study') {
+    p.set('exclude', loadSeen().join(','));
+  }
   if (cfg.module) p.set('module', cfg.module);
   if (cfg.category) p.set('category', cfg.category);
   if (cfg.kadian) p.set('kadian', cfg.kadian);
