@@ -4,7 +4,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = '20261023q';
+const APP_VER = '20261023r';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -139,7 +139,7 @@ function saveSession() {
       // 当前题作答态
       phase: S.phase || 'question', chosen: S.chosen || null,
       full: S.full || null, attemptKey: S.attemptKey || null,
-      correct: S.correct, counted: !!S.counted,
+      correct: S.correct, counted: !!S.counted, countedKey: S.countedKey || null,
       times: S.times || [], timeoutN: S.timeoutN || 0,
       marked: S.marked ? Array.from(S.marked) : [],
     }));
@@ -178,7 +178,7 @@ function resumeSession() {
     mode: o.mode, cfg: o.cfg, queue: o.queue, idx: o.idx,
     phase: o.phase || 'question', chosen: o.chosen || null, full: o.full || null,
     attemptKey: o.attemptKey || null,
-    correct: o.correct, counted: !!o.counted, recallCard: null,
+    correct: o.correct, counted: !!o.counted, countedKey: o.countedKey || null, recallCard: null,
     tally: o.tally || { done: 0, right: 0, wrong: 0 },
     times: o.times || [], timeoutN: o.timeoutN || 0,
     marked: new Set(o.marked || []),
@@ -681,7 +681,7 @@ async function startSession(cfg) {
   state.session = {
     mode: cfg.mode, cfg, queue: res.cards, idx: 0,
     phase: 'question', chosen: null, full: null, recallCard: null,
-    attemptKey: null, correct: null, counted: false, answering: false,
+    attemptKey: null, correct: null, counted: false, countedKey: null, answering: false,
     tally: { done: 0, right: 0, wrong: 0 },
     marked: new Set(), limitOn: !!cfg.limitOn, limits: cfg.limits || loadLimits(),
     ids: cfg.ids || null, startTs: Date.now(), times: [], timeoutN: 0, qStart: Date.now(),
@@ -703,7 +703,7 @@ function renderCard(preserve) {
     S.phase = 'question'; S.chosen = null; S.full = null; S.attemptKey = null;
     // 收尾修复：每题独立的计数标志必须随新题重置，否则下一题沿用上一题 counted=true
     // 会跳过 doAnswer 的 tally 累加（表现为答对不累加、页头停在旧值）。
-    S.counted = false; S.correct = null; S.answering = false; S.recallCard = null;
+    S.counted = false; S.countedKey = null; S.correct = null; S.answering = false; S.recallCard = null;
   }
   S.qStart = Date.now(); S.optsReady = false;
   const hasMat = !!c.material; window.__curMatRaw = c.material;
@@ -909,10 +909,12 @@ async function doAnswer(key) {
     const res = await POST('/api/answer', { id: c.id, choice: key, attempt_key: S.attemptKey });
     if (typeof res.correct === 'number') S.correct = res.correct;
   } catch (e) { }
-  // 计数即时更新（仅一次）
-  if (!S.counted) {
+  // 计数即时更新：以 attemptKey 判重（每题一个 UUID，天然幂等），
+  // 不依赖 counted 布尔——避免任何路径漏重置导致答对方向漏计。
+  if (S.countedKey !== S.attemptKey) {
     const right = S.correct != null ? (S.correct === 1) : (key === (S.recallCard || S.full || {}).answer);
     S.tally.done++; if (right) S.tally.right++; else S.tally.wrong++;
+    S.countedKey = S.attemptKey;
     S.counted = true;
   }
   // 收尾2：页头对/错计数即时更新，不等下一题/刷新。
@@ -978,7 +980,7 @@ async function timeoutCurrent() {
   try { await POST('/api/answer', { id: c.id, choice: '', attempt_key: S.attemptKey, timeout: 1 }); } catch (e) { }
   try { await POST('/api/grade', { id: c.id, grade: 1, timeout: 1, attempt_key: S.attemptKey }); } catch (e) { }
   S.tally.done++; S.tally.wrong++; S.timeoutN = (S.timeoutN || 0) + 1;
-  S.counted = true; S.answering = false;
+  S.counted = true; S.countedKey = S.attemptKey; S.answering = false;
   refreshSide(null, true);
   S.idx++;
   if (S.idx >= S.queue.length) { await moreCards(); }
