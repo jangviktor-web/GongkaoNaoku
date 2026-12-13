@@ -28,6 +28,12 @@ mimetypes.add_type("image/webp", ".webp")
 
 _Q_TOTAL = None               # 题库总题数缓存
 _LOCK = threading.RLock()      # 进程内写串行：绝不让两条连接同时写 users.db
+
+# 第 11 条：attempt_key 必须是客户端生成的随机 UUID（v4；也接受其他版本 UUID）。
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# 自评合法档位：忘记=1 / 困难=3 / 一般=4 / 熟悉=5（SM-2 四档，勿改成 1..4 以免禁用"熟悉"）
+VALID_GRADES = (1, 3, 4, 5)
 _conn_local = threading.local()  # 当前请求借到的那条连接
 
 def _new_conn():
@@ -155,15 +161,6 @@ def ensure_user(uid):
         db().commit()
         r = q_one("SELECT * FROM users WHERE id=?", (uid,))
     return r
-
-
-def init_user_srs(uid):
-    """新账号初始化。
-    只建账号行、不预铺 2.7 万行空白进度：以前注册要写满全库题量，
-    在 180 万行的 users.db 上要一两秒且长时间占写锁 —— 既慢又是 locked 的温床。
-    现在进度按需生成：取题时 auto_create=1 会给抽到的题建行，
-    统计「新题剩余」用总数减已学，不再依赖预铺行。"""
-    return 0
 
 
 def ensure_srs_rows(uid, qids):
@@ -368,6 +365,8 @@ def _warm():
     try:
         q_all("SELECT qid FROM qdb.questions")
         q_all("SELECT module, COUNT(*) n FROM qdb.questions GROUP BY module")
+        # 第 11 条：预热材料组级联动缓存（否则重启后首个练习/详情请求要现算 ~22s）
+        _explicit_mat_refs()
     except Exception as e:
         print("[WARN] 预热失败（不影响服务）:", e)
 
@@ -387,7 +386,30 @@ def ensure_tables():
     CREATE TABLE IF NOT EXISTS exam_history(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT, total INT, correct INT, score REAL, duration INT, ts TEXT);
+    -- 第 11 条：作答尝试（作答即落库 + 待自评）。
+    -- 统计口径：以 reviews/srs 为唯一正式来源；attempts 只记作答轨迹与待自评暂存，
+    -- 自评(graded=1)时才由 _apply_grade 写 reviews/srs，故不与 reviews 双计。
+    CREATE TABLE IF NOT EXISTS attempts(
+        attempt_key TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        qid TEXT NOT NULL,
+        qid_int INTEGER,
+        choice TEXT,
+        correct INTEGER,
+        answer TEXT,
+        timeout INTEGER DEFAULT 0,
+        ts TEXT,
+        graded INTEGER DEFAULT 0,
+        grade INTEGER,
+        UNIQUE(user_id, attempt_key));
+    CREATE INDEX IF NOT EXISTS idx_attempts_pending ON attempts(user_id, graded);
     """)
+    # 第二批四主题：账号级主题偏好（游客也存，本地无痕；跨设备凭账号同步）
+    try:
+        db().execute("ALTER TABLE users ADD COLUMN theme TEXT DEFAULT ''")
+        db().commit()
+    except Exception:
+        pass
     if not q_one("SELECT value FROM settings WHERE key='daily_goal'"):
         db().execute("INSERT INTO settings(key,value) VALUES('daily_goal','20')")
     db().commit()
@@ -462,8 +484,13 @@ def mask_answer_leak(text):
 
 
 # ---- 整块泄露剥离：材料里混入的「疑点/官方解析」备注会直接写出"答案X" ----
-# Obsidian callout 块：'> [!warning] 标题' 及其后续连续的 '>' 行
-_LEAK_CALLOUT = re.compile(r"^[ \t]*>[^\n]*(?:\n[ \t]*>[^\n]*)*", re.M)
+# Obsidian callout 块：'> [!warning] 标题' 及其后续连续的 '>' 行。
+# 用通用 [!类型] 模式匹配（不枚举类型），未来出现任何新 callout 类型都能剥离；
+# 只认『> [!xxx]』这一结构，绝不误删材料正文里普通的 '>' 引用句式。
+_LEAK_CALLOUT = re.compile(
+    r"^[ \t]*>[ \t]*\[![^\]\n]+\][^\n]*"
+    r"(?:\n[ \t]*>[^\n]*)*",
+    re.M)
 # HTML 引用块
 _LEAK_BLOCKQUOTE = re.compile(r"<blockquote\b[\s\S]*?</blockquote>", re.I)
 # 行内强解析信号（用于兜底清理不带 callout 标记的裸解析段落）
@@ -503,17 +530,168 @@ def safe_material(text, mask=True):
     return mask_answer_leak(s) if mask else s
 
 
-def clean_card(row, reveal=False, uid=DEFAULT_UID):
+# 判定一条题是否该渲染「给定材料」框。
+#
+# 背景与证据（详见 docs/材料关联核查.md）：
+# material_ref 的粒度是「原卷章节块」，不是「一篇材料」。除资料分析外，各模块的材料
+# 关联全部是章节块级噪声，实测：
+#   言语理解 2505 题 → 只挂在 174 个组上（每组 14~35 题），无一题独占材料；
+#             组内混着片段阅读/逻辑填空/语句表达，材料正文与题干零重叠（片段命中 0%），
+#             且题干本身已是完整语段，材料框纯属噪声。
+#   判断推理 107 题 → 7 组，其中 101 题那组挂的是**空材料**且全是图形推理；
+#             其余组多为类比推理单题，但有一组是"根据所给材料，回答下列问题"的排位题
+#             （王莉/李明/丁勇分工），这类必须显示材料，否则无解。
+#   常识判断 665 题 → 64 组，大组材料与题干无关（如"洪涝灾害"材料配"改革表彰"题干）。
+#   数量关系 273 题 / 政治理论 141 题 → 同上，大量单题被挂上"汽车产销"等无关材料。
+#   资料分析 3636 题 → 766 组，其中 570 组正好 5 题，组内主题高度一致
+#             （公共图书馆/物流/棉花…），是唯一有效且必须显示的材料关联。
+#
+# 自动识别「材料是否相关」的启发式（疑问词、词汇重叠、题干长度、试卷题号连续）全部验证失败，
+# 故改用「材料是否自带组头声明」这一结构特征 + 模块白名单：
+#   - 资料分析：永远显示（离开材料无法作答，藏掉会让题直接废掉）
+#   - 材料自带组头声明（"阅读下面的文章，回答下列五题" 这类）：显示。
+#       实测言语理解 175 组里恰有 27 组 / 393 题属此列，组内题干中位数仅 131 字，
+#       是真正的篇章阅读（一篇材料配 3-5 道小题）；这类若不显示材料，题直接做不了。
+#   - 其余模块：不显示（材料均为章节块噪声；这些题型题干/选项本身完整自足）
+# 四个入口（练习 /api/next、模考 mode=exam、详情 /api/question、看解析）统一走这里。
+MAT_SHOW_MODULES = ("资料分析",)
+
+# 组头声明：材料开头即声明"这篇材料配哪几道题"。只在正文前 250 字内匹配，
+# 避免正文中途偶然出现"阅读下列"被误判。
+_MAT_HEADER = re.compile(
+    r"(?:阅读下面|阅读以下|阅读这|请阅读|阅读下列|根据所给材料|根据以下材料)"
+    r"[^。\n]{0,40}?(?:回答|完成|做)")
+
+# 题干里指代"材料正文"的词。注意**不能**包含"这段文字"——那是片段阅读的固定问法
+# （"这段文字意在强调"），指的是题干自身那一段，与材料无关；早先把它算进来会把
+# 2028406（极地问题）这类独立题误判成篇章题。
+_MAT_POINTER = re.compile(
+    r"(?:文中|这篇文章|本文|该文|上述文章|文章中|划线|横线|第[一二三四五六七八九十\d]+段|填入文中)")
+
+# 短题干阈值：篇章阅读的小题多是"这篇文章意在说明：""填入横线部分最恰当的一句是："这类。
+MAT_SHORT_STEM = 60
+
+# 第 6 条护栏小改：言语「独立题护栏」题干阈值。
+# 言语自带文段的独立题（逻辑填空/片段阅读等）题干往往 >150 字，题干里出现的
+# "上面短文中的""这段文字"等指的是题干自身那一段，不是「给定材料」框。
+# 典型误放：84833（题干 207 字，自带电脑软件文段，问"上面短文第一二段逻辑关系"），
+# 材料框却挂了"直系亲属献血"文章——靠材料组头 + pointer「文中」误命中显示。
+# 护栏：言语 && 题干 >150 字时，_MAT_POINTER 不再作为显示依据（组级联动/明确指代不受影响）。
+YUYAN_INDEPENDENT_STEM = 150
+
+# 第 6 条护栏小改：补回「无组头篇章题」。
+# 88531–88538 这类短题干篇章题（"根据文意""这篇文章意在"）材料本身是完整篇章，
+# 但材料开头没有"阅读下列…回答"组头声明（header=False），旧规则 4 整体不触发而被隐藏。
+# 补法：材料含段落编号（①②③…）且题干是篇章内容型问法时，视为真篇章阅读显示。
+_PARA_NUM = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]")
+_PARA_STEM = re.compile(
+    r"文意|文章|本文|文中|主旨|论述|表述|推断|概括|理解|原因|作用|主要说明|意在|强调")
+# 独立题固定问法：命中这些则即便有段落编号也不补（"这段文字"指题干自身，不是材料）。
+_PARA_STEM_EXCL = re.compile(
+    r"下列句子|填入画横线|依次填入|填入划线|成语使用|语病|歧义|语序|排序|比喻|衔接|"
+    r"关联词|没有语病|这段文字意在|这段文字说明|这段文字强调|这段文字主要")
+
+# 第 6 条回调：题干出现「明确材料指代」时，任何模块都不得隐藏材料——藏掉会让题直接做不了。
+# 用户抽查 2022 上海 B 类综合分析 6 道真材料题（题干"结合材料/结合表中所给数据"）被误隐藏。
+# 注意边界：
+#   - "上表/下表" 需排除"说明书上表示"这类非表格用法（上表后跟"示"、下表前非分句起始时不当指代）；
+#     这里用较保守的写法：上表(?!示)，下表要求前面是句读或串首。
+#   - 仍不包含"这段文字"（片段阅读固定问法，指题干自身，不是材料）。
+_MAT_EXPLICIT = re.compile(
+    r"结合材料|结合表中|结合所给|结合上述|根据所给|根据材料|根据表中|根据下表|根据上表|"
+    r"依据材料|依据表中|依据所给|表中(?:所给)?数据|材料所给数据|所给数据|"
+    r"如下表|上表(?!示)|(?:^|[，。；：\s])下表")
+
+# 组级联动：综合分析题常是「一篇材料配多题」，只有部分小题题干写"根据材料"。
+# 同一 material_ref 组内只要有任一题命中明确指代，就认定该组为真材料组，整组显示，
+# 否则 91099/91100/91101/91103 这类题干不重复写指代的小题仍会被误隐藏。
+# 4 个错配样本所在组没有任何指代题，不受影响。惰性构建一次（题库只读）。
+_EXPLICIT_MAT_REFS = None
+
+
+def _explicit_mat_refs():
+    global _EXPLICIT_MAT_REFS
+    if _EXPLICIT_MAT_REFS is None:
+        refs = set()
+        try:
+            for r in q_all("SELECT DISTINCT material_ref FROM qdb.questions "
+                           "WHERE material_ref!='' AND material!=''"):
+                refs.add(r["material_ref"])
+            # 逐组判定：组内任一题题干含明确指代 → 收下该 ref
+            flagged = set()
+            for ref in refs:
+                for q in q_all("SELECT stem FROM qdb.questions WHERE material_ref=? AND material!=''",
+                               (ref,)):
+                    if _MAT_EXPLICIT.search(re.sub(r"<[^>]+>", "", q["stem"] or "")):
+                        flagged.add(ref); break
+            _EXPLICIT_MAT_REFS = flagged
+        except Exception:
+            _EXPLICIT_MAT_REFS = set()
+    return _EXPLICIT_MAT_REFS
+
+
+def material_visible(module, stem=None, material=None, material_ref=None):
+    """返回 True 表示该题应渲染「给定材料」框。四个入口共用，保证规则一致。
+
+    规则：
+      1. 资料分析 → 永远显示（不显示题就废了）
+      2. 题干含明确材料指代（结合材料/根据所给/表中数据/下表/上表…），任何模块 → 显示
+      3. 同 material_ref 组内出现明确指代题 → 该组为真材料组，整组显示
+      4. 材料自带组头声明 且（题干指代材料 或 题干很短）→ 显示，这是真篇章阅读
+      5. 其余 → 隐藏
+    """
+    mod = (module or "").strip()
+    if not mod:
+        return True                       # 模块缺失时保守显示，不制造"题做不了"
+    if any(k in mod for k in MAT_SHOW_MODULES):
+        return True
+    plain_stem = re.sub(r"<[^>]+>", "", stem or "").strip()
+    if _MAT_EXPLICIT.search(plain_stem):
+        return True                       # 明确材料指代：任何模块都显示
+    # 护栏：言语长题干独立题（自带文段）不继承组级联动——它们的 material_ref 只是
+    # 章节块归属，同组别的题有指代不代表本题需要材料。84833 即此类。
+    if (material_ref and material_ref in _explicit_mat_refs()
+            and not ("言语" in mod and len(plain_stem) > YUYAN_INDEPENDENT_STEM)):
+        return True                       # 组级联动：同组有指代题，本题一并显示
+    yuyan = "言语" in mod
+    if material:
+        plain_mat = re.sub(r"<[^>]+>", "", material)[:250]
+        if _MAT_HEADER.search(plain_mat):
+            # 护栏：言语长题干独立题的"文中/上面短文"指题干自身，禁用 pointer 路径。
+            pointer_ok = _MAT_POINTER.search(plain_stem) and not (
+                yuyan and len(plain_stem) > YUYAN_INDEPENDENT_STEM)
+            if pointer_ok or len(plain_stem) < MAT_SHORT_STEM:
+                return True
+        # 补B：无组头但材料有段落编号 + 篇章内容型题干 → 真篇章阅读（88531–88538 等）
+        if not _MAT_HEADER.search(plain_mat) and _PARA_NUM.search(plain_mat):
+            if (yuyan and len(plain_stem) < MAT_SHORT_STEM
+                    and _PARA_STEM.search(plain_stem) and not _PARA_STEM_EXCL.search(plain_stem)):
+                return True
+    return False
+
+
+def clean_card(row, reveal=False, uid=DEFAULT_UID, strict=False):
+    """strict=True（第 11 条复习第一步 reveal=0）：连 ask_model / verified 等
+    可能暗示答案的字段也一并剥离，只留题干与不含答案标记的选项。"""
+    # 统一判定是否渲染材料框（见 material_visible 说明），四个入口共用。
+    _show_mat = material_visible(row["module"], row["stem"], row["material"],
+                                 row.get("material_ref") if hasattr(row, "get") else None)
     d = {
         "id": row["id"], "qid": row["qid"], "module": row["module"],
         "category": row["category"], "kadian": row["kadian"],
         "region": row["region"], "year": row["year"], "paper": row["paper"],
-        "ask_model": row["ask_model"],
-        # 做题阶段(reveal=False)才清洗；看解析时还原原题原文
+        "ask_model": "" if strict else row["ask_model"],
+        # 做题阶段(reveal=False)才清洗题干剧透；看解析时还原原题题干
         "stem": mask_answer_leak(row["stem"]) if not reveal else row["stem"],
         "options": json.loads(row["options"] or "[]"),
-        "material": safe_material(row["material"]) if not reveal else row["material"],
+        # 材料：无论做题还是看解析，都必须剥离混入的 callout 块（[!warning]/[!note]/[!tip] 等）。
+        # 这些块是「疑点/解析备注」，其正文由 doubt 字段单独提供，不该出现在「给定材料」框里。
+        # reveal 模式只做结构剥离、不做答案打码，保留真实材料内容。
+        "material": (strip_leak_blocks(row["material"]) if reveal
+                     else safe_material(row["material"])) if _show_mat else "",
         "material_ref": row.get("material_ref", ""),
+        # 前端据此区分「本来没有材料」与「规则隐藏了材料」，两者都传空串 material。
+        "material_hidden": 0 if _show_mat else 1,
     }
     if not reveal:
         for o in d["options"]:
@@ -523,7 +701,10 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
             "answer": row["answer"], "reasoning": row["reasoning"],
             "fastest": row["fastest"], "pitfalls": row["pitfalls"],
             "mother": row["mother"], "analysis": row["analysis"],
-            "doubt": row["doubt"], "related": row["related"],
+            # doubt 里有时带 Obsidian callout 标记（'[!warning] 疑点（…）'），
+            # 去掉标记只留正文，避免前端原样渲染出 '[!warning]' 字样。
+            "doubt": re.sub(r"\[!\w+\]\s*", "", row["doubt"] or "").strip(),
+            "related": row["related"],
         })
         eqid = row["qid"]
         nt = q_one("SELECT text,updated FROM notes WHERE qid=? AND user_id=?", (eqid, uid))
@@ -533,16 +714,20 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
         ds = q_one("SELECT status,note FROM doubt_status WHERE qid=? AND user_id=?", (eqid, uid))
         d["doubt_status"] = ds["status"] if ds else ""
         d["srs_wrong"] = (q_one("SELECT wrong FROM srs WHERE qid=? AND user_id=?", (eqid, uid)) or {}).get("wrong", 0)
-    vr = q_one("SELECT * FROM qdb.review_verified WHERE qid=?", (row["qid"],))
-    if vr:
-        # 做题阶段仅给"已复核"标记，不剧透答案；作答后(reveal)才给完整核实详情
-        d["verified"] = {"status": vr["status"]} if not reveal else {
-            "status": vr["status"], "answer": vr["verified_answer"],
-            "supplement": vr["supplement"], "source_name": vr["source_name"],
-            "source_url": vr["source_url"], "reasoning": vr["reasoning"],
-        }
-    else:
+    if strict:
+        # 第 11 条复习第一步：连"已复核"标记都不下发，避免任何答案暗示。
         d["verified"] = None
+    else:
+        vr = q_one("SELECT * FROM qdb.review_verified WHERE qid=?", (row["qid"],))
+        if vr:
+            # 做题阶段仅给"已复核"标记，不剧透答案；作答后(reveal)才给完整核实详情
+            d["verified"] = {"status": vr["status"]} if not reveal else {
+                "status": vr["status"], "answer": vr["verified_answer"],
+                "supplement": vr["supplement"], "source_name": vr["source_name"],
+                "source_url": vr["source_url"], "reasoning": vr["reasoning"],
+            }
+        else:
+            d["verified"] = None
     return d
 
 def plain_text(html, n=None):
@@ -553,14 +738,19 @@ def plain_text(html, n=None):
     return s[:n] if n else s
 
 
-def build_where(module, category, kadian):
+def build_where(module, category, kadian, exact_kadian=False):
     cond, args = [], []
     if module:
         cond.append("q.module=?"); args.append(module)
     if category:
         cond.append("q.category=?"); args.append(category)
     if kadian:
-        cond.append("q.kadian LIKE ?"); args.append("%" + kadian + "%")
+        # 第 15 条：考点导航传入完整考点值，用精确匹配以与考点聚合的题数口径一致；
+        # 其余入口（如搜索框模糊查考点）仍用 LIKE。
+        if exact_kadian:
+            cond.append("q.kadian=?"); args.append(kadian)
+        else:
+            cond.append("q.kadian LIKE ?"); args.append("%" + kadian + "%")
     return (" AND " + " AND ".join(cond)) if cond else "", args
 
 
@@ -779,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
         # 跨域：云端服务器常与本机应用不同源（不同主机/端口），需放行 CORS
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         # 默认禁用缓存；但若 extra 已提供 Cache-Control（如静态资源/图片长缓存），
         # 则不再叠加 no-store，避免两个 Cache-Control 头互相冲突导致缓存失效。
         if not extra or "Cache-Control" not in extra:
@@ -825,11 +1015,23 @@ class Handler(BaseHTTPRequestHandler):
                     pass
         self._send(200, data, ctype, extra=extra, gz_key=(path, int(st.st_mtime)))
 
+    def _header_token(self):
+        """第 13 条：优先从 Authorization: Bearer <token> 读取；兼容旧 query/body 传法。"""
+        v = (self.headers.get("Authorization") or "").strip()
+        if v.lower().startswith("bearer "):
+            return v[7:].strip()
+        return ""
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
         qs = urllib.parse.parse_qs(u.query)
         g = lambda k, d="": (qs.get(k) or [d])[0]
+        # 第 13 条：URL 没带 token 时用 Authorization 头补上（下游 need_uid(g("token")) 无感）
+        if not g("token"):
+            ht = self._header_token()
+            if ht:
+                qs["token"] = [ht]
 
         if path == "/" or path == "/index.html":
             return self._file(os.path.join(STATIC, "index.html"), cache=True, revalidate=True)
@@ -843,7 +1045,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.ops_api(path[len("/ops/api/"):], g)
 
         if path == "/favicon.ico":
-            return self._send(200, b"", "image/x-icon")
+            # 第 13 条：favicon 加缓存头，避免每次刷新都回源
+            return self._send(200, b"", "image/x-icon",
+                              extra={"Cache-Control": "public, max-age=86400"})
         if path == "/sw.js":
             # Service Worker 必须从根路径发出，作用域才能覆盖整站；
             # 同时给 Service-Worker-Allowed 兜底，并禁止缓存以便随时更新策略。
@@ -895,11 +1099,19 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        # 第 13 条：token 读取优先级 body > query > Authorization 头。
+        # 说明：WorkBuddy sharecode 网关会剥离自定义 Authorization 头，故须保留 query 兜底，
+        # 否则线上站全部 401。本地直连/支持 header 的网关仍可只用 header。
+        if not payload.get("token"):
+            qt = (urllib.parse.parse_qs(u.query).get("token") or [""])[0]
+            payload["token"] = qt or self._header_token()
         if path in ("/ops/api/login", "/ops/api/logout"):
             return self.ops_post(path, payload)
 
         routes = {
             "/api/grade": self.api_grade,
+            "/api/answer": self.api_answer,
+            "/api/theme": self.api_theme,
             "/api/note": self.api_note,
             "/api/fav": self.api_fav,
             "/api/goal": self.api_goal,
@@ -935,7 +1147,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -1012,7 +1224,12 @@ class Handler(BaseHTTPRequestHandler):
             total_q = q_total()
             due_new = max(0, total_q - learned)   # 没进度行的题都算新题，不必预铺行
             due_rev = q_one("SELECT COUNT(*) n FROM srs WHERE user_id=? AND status!='new' AND due<=?", (uid, t))["n"]
-            studied_today = q_one("SELECT COUNT(DISTINCT qid) n FROM reviews WHERE user_id=? AND date(ts)=?", (uid, t))["n"]
+            # 收尾2：今日已练计入「作答即落库」的 attempt（作答瞬间即更新，不等自评/刷新）；
+            # reviews+attempts 按 qid 去重，不与统计口径双计。
+            studied_today = q_one("""SELECT COUNT(DISTINCT qid) n FROM (
+                                    SELECT qid FROM reviews WHERE user_id=? AND date(ts)=?
+                                    UNION SELECT qid FROM attempts WHERE user_id=? AND date(ts)=?
+                                  )""", (uid, t, uid, t))["n"]
             wrong_n = q_one("SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0", (uid,))["n"]
             fav_n = q_one("SELECT COUNT(*) n FROM favorites WHERE user_id=?", (uid,))["n"]
             by_mod = q_all("""SELECT q.module m, COUNT(*) total,
@@ -1025,12 +1242,14 @@ class Handler(BaseHTTPRequestHandler):
             buckets = {"学习中": 0, "初记": 0, "短期": 0, "长期": 0, "稳固": 0}
             for r in mastery:
                 buckets[sm2.mastery_bucket(r["interval"])] += 1
+            # 第 11 条：待自评作答数（作答即落库后未自评，需在练习/复习入口浮现）
+            pending_n = q_one("SELECT COUNT(*) n FROM attempts WHERE user_id=? AND graded=0", (uid,))["n"]
             return self._send(200, {
                 "new": due_new, "due_review": due_rev, "learned": learned,
                 "studied_today": studied_today, "by_module": by_mod,
                 "due_by_module": due_by_mod, "mastery": buckets,
                 "wrong": wrong_n, "fav": fav_n,
-                "total": total_q,
+                "total": total_q, "pending_attempts": pending_n,
             })
 
         if path == "/api/next":
@@ -1095,24 +1314,54 @@ class Handler(BaseHTTPRequestHandler):
                                 WHERE {NEW}{cond}{excl_clause} ORDER BY RANDOM() LIMIT ?""", (uid, *ea, size))
             if rows:
                 ensure_srs_rows(uid, [r["qid"] for r in rows])   # 抽到的题补齐进度行（一次事务）
+            # 第 13 条：reveal=1 时一次返回整卷完整卡（模考组卷用），省去前端 N+1 逐题请求。
+            full = g("reveal", "0") == "1"
             return self._send(200, {"mode": mode, "count": len(rows),
-                                    "cards": [clean_card(r, reveal=False) for r in rows]})
+                                    "cards": [clean_card(r, reveal=full, uid=uid) for r in rows]})
 
         if path == "/api/question":
             uid = need_uid(g("token"))
             r = q_one("SELECT * FROM qdb.questions WHERE id=?", (_int(g("id"), 0),))
             if not r:
                 return self._send(404, {"error": "no such question"})
+            # 第 11 条：reveal=0（复习第一步回忆阶段）只给题干与无答案标记的选项，
+            # 连 ask_model/verified 等线索也剥离；默认 reveal=1 完全兼容旧调用。
+            reveal = g("reveal", "1") != "0"
             srs = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (r["qid"], uid))
             if not srs:   # 按需生成：直接看某题也补一条空白进度，详情页/收藏才能正常标状态
                 ensure_srs_rows(uid, [r["qid"]])
                 srs = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (r["qid"], uid))
-            return self._send(200, {"card": clean_card(r, reveal=True, uid=uid), "srs": srs})
+            return self._send(200, {"card": clean_card(r, reveal=reveal, uid=uid,
+                                                       strict=not reveal), "srs": srs})
+
+        if path == "/api/attempts":
+            # 第 11 条：待自评 attempt 列表（下次进入练习/复习时浮现，避免记录沉底）
+            uid = need_uid(g("token"))
+            pending_only = g("pending", "1") != "0"
+            if pending_only:
+                rows = q_all("""SELECT a.*, q.module, q.category, q.kadian, q.stem
+                                FROM attempts a LEFT JOIN qdb.questions q ON q.qid=a.qid
+                                WHERE a.user_id=? AND a.graded=0 ORDER BY a.ts""", (uid,))
+            else:
+                rows = q_all("""SELECT a.*, q.module, q.category, q.kadian, q.stem
+                                FROM attempts a LEFT JOIN qdb.questions q ON q.qid=a.qid
+                                WHERE a.user_id=? ORDER BY a.ts DESC LIMIT 200""", (uid,))
+            out = []
+            for r in rows:
+                plain = re.sub(r"<[^>]+>", "", r["stem"] or "").strip()
+                out.append({
+                    "attempt_key": r["attempt_key"], "id": r["qid_int"], "qid": r["qid"],
+                    "choice": r["choice"], "correct": r["correct"], "answer": r["answer"],
+                    "timeout": r["timeout"], "ts": r["ts"], "graded": r["graded"], "grade": r["grade"],
+                    "module": r["module"], "category": r["category"],
+                    "kadian": r["kadian"], "stem": plain[:90],
+                })
+            return self._send(200, {"count": len(out), "items": out})
 
         if path == "/api/browse":
             page = max(1, _int(g("page"), 1)); size = max(1, min(100, _int(g("size"), 25)))
             uid = need_uid(g("token"))
-            cond, args = build_where(g("module"), g("category"), g("kadian"))
+            cond, args = build_where(g("module"), g("category"), g("kadian"), exact_kadian=True)
             region = g("region"); year = g("year"); kw = g("q")
             only = g("only")  # wrong | fav | mastered
             a2, b2 = list(args), list(args)
@@ -1147,11 +1396,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/kadian":
             cond, args = build_where(g("module"), g("category"), "")
+            kw = (g("q") or "").strip()
+            if kw:
+                cond += " AND q.kadian LIKE ?"
+                args = (*args, "%" + kw + "%")
+            base = f"""FROM qdb.questions q WHERE 1=1{cond}"""
+            total = q_one("SELECT COUNT(*) n FROM (SELECT q.kadian kd " + base +
+                          " GROUP BY q.kadian)", tuple(args))["n"]
+            page = max(1, _int(g("page"), 1)); size = max(1, min(100, _int(g("size"), 24)))
             rows = q_all(f"""SELECT q.kadian kd, q.module m, q.category c, COUNT(*) n,
                             MIN(q.mother) mother
-                            FROM qdb.questions q WHERE 1=1{cond}
-                            GROUP BY q.kadian ORDER BY n DESC LIMIT ?""", (*args, _int(g("size"), 500)))
-            return self._send(200, {"rows": rows})
+                            {base} GROUP BY q.kadian ORDER BY n DESC LIMIT ? OFFSET ?""",
+                         (*args, size, (page - 1) * size))
+            return self._send(200, {"rows": rows, "total": total, "page": page, "size": size})
 
         if path == "/api/facets":
             return self._send(200, {
@@ -1223,34 +1480,59 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"rows": rows})
 
         if path == "/api/materials":
+            # 第 14 条：支持模块/关键词筛选；纯图片材料组（无文字摘要）用考点兜底。
             size = max(1, min(100, _int(g("size"), 50)))
-            rows = q_all("""SELECT g.ref, g.n, q.id rep_id, q.material, q.kadian
-                            FROM (SELECT material_ref ref, COUNT(*) n, MIN(id) rep
-                                  FROM qdb.questions WHERE module='资料分析' AND material_ref!=''
-                                  GROUP BY material_ref HAVING n>=2) g
-                            JOIN qdb.questions q ON q.id=g.rep
-                            ORDER BY g.n DESC LIMIT ?""", (size,))
+            module = (g("module") or "").strip()
+            kw = (g("q") or "").strip()
+            cond = " WHERE material_ref!=''"
+            args = []
+            if module:
+                cond += " AND module=?"; args.append(module)
+            grp = f"""SELECT material_ref ref, COUNT(*) n, MIN(id) rep
+                      FROM qdb.questions{cond} GROUP BY material_ref HAVING n>=2"""
+            where2 = " WHERE 1=1"; args2 = list(args)
+            if kw:
+                where2 += " AND (q.kadian LIKE ? OR IFNULL(q.material,'') LIKE ?)"
+                args2 += ["%" + kw + "%", "%" + kw + "%"]
+            rows = q_all(f"""SELECT g.ref, g.n, q.id rep_id, q.material, q.kadian, q.module
+                             FROM ({grp}) g JOIN qdb.questions q ON q.id=g.rep{where2}
+                             ORDER BY g.n DESC LIMIT ?""", (*args2, size))
             out = []
             for r in rows:
                 # 先剥离疑点/解析块，避免材料组列表页剧透答案
                 snippet = re.sub(r"<[^>]+>", " ", strip_leak_blocks(r["material"] or ""))
                 snippet = re.sub(r"\s+", " ", snippet).strip()[:70]
-                out.append({"ref": r["ref"], "n": r["n"], "rep_id": r["rep_id"], "snippet": snippet})
-            return self._send(200, {"rows": out})
+                is_image_only = not snippet
+                if is_image_only:
+                    # 纯图片材料：用考点/模块做兜底摘要，不让卡片显示成空白或"…"
+                    kd = re.sub(r"\s+", " ", (r["kadian"] or "").strip())
+                    snippet = ("📷 图表材料 · " + (kd.split("/")[-1][:46] if kd else (r["module"] or "材料题")))
+                out.append({"ref": r["ref"], "n": r["n"], "rep_id": r["rep_id"],
+                            "snippet": snippet, "module": r["module"],
+                            "image_only": 1 if is_image_only else 0})
+            dropped = sum(1 for r in rows if r["kadian"] is None)
+            return self._send(200, {"rows": out, "dropped": dropped})
 
         if path == "/api/doubts":
             page = max(1, _int(g("page"), 1)); size = max(1, min(50, _int(g("size"), 20)))
             only = g("only")  # pending
-            cond = "q.doubt!=''"; args = []
+            # 复核状态按账号隔离：join 必须带 ds.user_id=当前uid。
+            # 未登录时 uid 置为空串，空串永远不匹配任何 user_id，确保看不到他人复核记录。
+            uid = auth_uid(g("token")) or ""
+            cond = "q.doubt!=''"; args = [uid]
             if only == "pending":
                 cond += " AND (ds.status IS NULL OR ds.status='')"
-            total = q_one(f"""SELECT COUNT(*) n FROM qdb.questions q LEFT JOIN doubt_status ds ON ds.qid=q.qid
+            total = q_one(f"""SELECT COUNT(*) n FROM qdb.questions q
+                             LEFT JOIN doubt_status ds ON ds.qid=q.qid AND ds.user_id=?
                              WHERE {cond}""", args)["n"]
             rows = q_all(f"""SELECT q.id,q.qid,q.module,q.category,q.kadian,q.region,q.year,q.doubt,
                             ds.status ds_status, ds.note ds_note
-                            FROM qdb.questions q LEFT JOIN doubt_status ds ON ds.qid=q.qid
+                            FROM qdb.questions q
+                            LEFT JOIN doubt_status ds ON ds.qid=q.qid AND ds.user_id=?
                             WHERE {cond} ORDER BY q.module,q.category LIMIT ? OFFSET ?""",
                          args + [size, (page - 1) * size])
+            for r in rows:   # 去掉 callout 标记，避免前端渲染出 '[!warning]' 字样
+                r["doubt"] = re.sub(r"\[!\w+\]\s*", "", (r.get("doubt") or "")).strip()
             return self._send(200, {"total": total, "page": page, "size": size, "rows": rows})
 
         if path == "/api/exam/history":
@@ -1268,7 +1550,7 @@ class Handler(BaseHTTPRequestHandler):
             uid = auth_uid(g("token"))
             if not uid:
                 return self._send(200, {"ok": False})
-            u = q_one("SELECT id,name,username,anon FROM users WHERE id=?", (uid,))
+            u = q_one("SELECT id,name,username,anon,IFNULL(theme,'') theme FROM users WHERE id=?", (uid,))
             return self._send(200, {"ok": True, "user": u})
 
         # ---------- 功能1：错题本统计 ----------
@@ -1287,6 +1569,11 @@ class Handler(BaseHTTPRequestHandler):
             if not kw:
                 return self._send(200, {"total": 0, "rows": []})
             cond, args = build_where(g("module"), g("category"), "")
+            region, year = g("region"), g("year")
+            if region:
+                cond += " AND q.region=?"; args.append(region)
+            if year:
+                cond += " AND q.year=?"; args.append(year)
             like, pre = "%" + kw + "%", kw + "%"
             total = q_one(f"""SELECT COUNT(*) n FROM qdb.questions q LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?
                               WHERE (q.stem LIKE ? OR q.kadian LIKE ?){cond}""",
@@ -1369,25 +1656,29 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "no api"})
 
     # ---------- POST API ----------
-    def _apply_grade(self, eqid, grade, uid=DEFAULT_UID, timeout=0, choice=None):
-        """写入一次评分。含错题本状态机：连续 2 次自评「一般/熟悉」自动移出错题本。"""
+    def _apply_grade(self, eqid, grade, uid=DEFAULT_UID, timeout=0, choice=None, actual_correct=None):
+        """写入一次评分。correct/wrong 与错题本进出以 attempt 实际作答对错为准，
+        grade 只决定 SRS 间隔（grade_state 参数不变）。
+        actual_correct=None（无 attempt，如模考/旧调用）时退回 grade>=3 判定，保持兼容。"""
         st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         if not st:
             return None
         before = st["interval"]
         new = sm2.grade_state(st, grade)
-        correct = 1 if grade >= 3 else 0
+        # 收尾1：对错以实际作答为准；自评档位只影响间隔，不再决定对错。
+        correct = (1 if actual_correct == 1 else 0) if actual_correct is not None else (1 if grade >= 3 else 0)
         wrong_now = (st["wrong"] or 0) + (0 if correct else 1)
         streak = st["wb_streak"] or 0
         wb = st["wb_status"] or "active"
         if wrong_now > 0:                      # 只有错过题的题才在错题本里
-            if correct and grade >= 4:         # 一般(4) / 熟悉(5)
+            # 收尾1：进出只看实际作答对错（连续 2 次答对移出），grade 不参与此判定。
+            if correct:
                 streak += 1
                 if streak >= 2:
-                    wb = "cleared"             # 连续两次掌握 → 移出错题本
+                    wb = "cleared"             # 连续两次实际答对 → 移出错题本
             else:
                 streak = 0
-                wb = "active"                  # 又答错/遗忘 → 回到待重练
+                wb = "active"                  # 答错 → 回到待重练（即便自评"熟悉"）
         db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
                         last_review=?, correct=correct+?, wrong=wrong+?, wb_status=?, wb_streak=?,
                         last_choice=COALESCE(?,last_choice)
@@ -1399,25 +1690,102 @@ class Handler(BaseHTTPRequestHandler):
                      (eqid, uid, grade, now(), before, new["interval"], new["ease"], 1 if timeout else 0))
         return new
 
+    def api_theme(self, p):
+        """第二批四主题：把主题偏好存到当前账号（跨设备同步）。"""
+        uid = need_uid(p.get("token"))
+        t = (p.get("theme") or "").strip()
+        if t not in ("A", "B", "C", "D", "auto"):
+            return self._send(400, {"error": "invalid theme"})
+        with _LOCK:
+            db().execute("UPDATE users SET theme=? WHERE id=?", (t, uid))
+            db().commit()
+        return self._send(200, {"ok": True, "theme": t})
+
+    def api_answer(self, p):
+        """第 11 条：作答即落库。服务端判分写 attempts（待自评），首次锁定 choice/correct。
+
+        入参 id / choice / attempt_key(UUID) / timeout。同 (user_id, attempt_key) 重复提交
+        幂等：choice/correct 不被覆盖（看解析后改选无效），返回首次结果。
+        本接口只写 attempts，不碰 srs/reviews/错题本（那些留给自评 api_grade）。"""
+        akey = (p.get("attempt_key") or "").strip()
+        if not _UUID_RE.match(akey):
+            return self._send(400, {"error": "invalid attempt_key"})
+        try:
+            qid_int = int(p.get("id"))
+        except Exception:
+            return self._send(400, {"error": "id required"})
+        uid = need_uid(p.get("token"))
+        eqid = resolve_qid(qid_int)
+        if not eqid:
+            return self._send(404, {"error": "no such question"})
+        choice = (p.get("choice") or "").strip()[:4].upper()
+        timeout = 1 if p.get("timeout") else 0
+        # 服务端判分：以题库标准答案比对，不信任前端传来的对错
+        row = q_one("SELECT answer FROM qdb.questions WHERE qid=?", (eqid,))
+        answer = (row["answer"] or "").strip().upper() if row else ""
+        correct = 1 if (choice and choice == answer) else 0
+        with _LOCK:
+            exist = q_one("SELECT * FROM attempts WHERE user_id=? AND attempt_key=?", (uid, akey))
+            if exist:
+                # 幂等 + 锁定：首次提交后 choice/correct 不再改（看解析后改选无效）
+                return self._send(200, {"ok": True, "attempt_key": akey, "eqid": eqid,
+                                        "correct": exist["correct"], "choice": exist["choice"],
+                                        "duplicate": True})
+            db().execute("""INSERT INTO attempts
+                (attempt_key,user_id,qid,qid_int,choice,correct,answer,timeout,ts,graded,grade)
+                VALUES(?,?,?,?,?,?,?,?,?,0,NULL)""",
+                (akey, uid, eqid, qid_int, choice or None, correct, answer or None, timeout, now()))
+            db().commit()
+        return self._send(200, {"ok": True, "attempt_key": akey, "eqid": eqid,
+                                "correct": correct, "choice": choice, "duplicate": False})
+
     def api_grade(self, p):
+        """第 11 条：自评。带 attempt_key 时校验归属/qid/档位，且幂等（间隔只算一次）。"""
         try:
             qid_int = int(p.get("id")); grade = int(p.get("grade"))
         except Exception:
             return self._send(400, {"error": "id/grade required"})
+        if grade not in VALID_GRADES:
+            return self._send(400, {"error": "invalid grade", "valid": list(VALID_GRADES)})
         uid = need_uid(p.get("token"))
+        akey = (p.get("attempt_key") or "").strip()
         timeout = 1 if p.get("timeout") else 0
-        choice = (p.get("choice") or "").strip()[:4] or None
+        choice = (p.get("choice") or "").strip()[:4].upper() or None
+        actual_correct = None   # 无 attempt 时由 _apply_grade 退回 grade 判定（兼容旧调用）
         eqid = resolve_qid(qid_int)
         if not eqid:
             return self._send(404, {"error": "no such question"})
+        # 带 attempt_key → 校验 attempt 归属 + qid 一致 + 幂等
+        attempt = None
+        if akey:
+            if not _UUID_RE.match(akey):
+                return self._send(400, {"error": "invalid attempt_key"})
+            attempt = q_one("SELECT * FROM attempts WHERE user_id=? AND attempt_key=?", (uid, akey))
+            if not attempt:
+                return self._send(400, {"error": "attempt not found or not owned"})
+            if attempt["qid"] != eqid:
+                return self._send(400, {"error": "attempt qid mismatch"})
+            if attempt["graded"]:
+                # 已自评：直接返回既有 SRS 状态，不重复计算间隔（连点自评幂等）
+                st0 = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
+                return self._send(200, {"ok": True, "eqid": eqid,
+                                        "duplicate": True, **(st0 or {})})
+            # 用 attempt 首次锁定的 choice/timeout/服务端判分，忽略前端重传（防改选/伪造）
+            choice = attempt["choice"] or None
+            timeout = attempt["timeout"] or 0
+            actual_correct = attempt["correct"]
         st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         if not st:   # 按需生成：极端情况下（旧缓存页面、外部写入）也能正常评分
             ensure_srs_rows(uid, [eqid])
             st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         with _LOCK:
-            new = self._apply_grade(eqid, grade, uid, timeout, choice)
+            new = self._apply_grade(eqid, grade, uid, timeout, choice, actual_correct)
+            if attempt:
+                db().execute("UPDATE attempts SET graded=1, grade=? WHERE user_id=? AND attempt_key=?",
+                             (grade, uid, akey))
             db().commit()
-        return self._send(200, {"ok": True, "eqid": eqid, **(new or {})})
+        return self._send(200, {"ok": True, "eqid": eqid,
+                                "duplicate": False, **(new or {})})
 
     def api_note(self, p):
         eqid = resolve_qid(int(p.get("id", 0)))
@@ -1479,20 +1847,31 @@ class Handler(BaseHTTPRequestHandler):
         uid = need_uid(p.get("token"))
         total = len(items); correct = 0
         eqids = [resolve_qid(int(it.get("id", 0) or 0)) for it in items]
-        ensure_srs_rows(uid, [q for q in eqids if q])   # 交卷前统一补行（一次写）
+        # 未作答的题（answered=False）只算 0 分，且**不碰**SRS/错题本/记忆曲线：
+        # 交卷前先按题给 SRS 补行是老逻辑，会把没做的题也建成"待复习"行并计入统计，
+        # 这里只给真正作答过的题补行。
+        # answered 缺省按「已作答」处理，兼容旧前端/外部调用（老逻辑全部计分），
+        # 只有显式传 answered=False 才视为未作答。
+        answered_flags = [it.get("answered") is not False and it.get("answered") != 0
+                          for it in items]
+        ensure_srs_rows(uid, [q for q, a in zip(eqids, answered_flags) if q and a])
         with _LOCK:
-            for it, eqid in zip(items, eqids):
+            for it, eqid, answered in zip(items, eqids, answered_flags):
                 if not eqid:
                     continue
                 ok = bool(it.get("correct"))
-                if ok:
+                if ok and answered:
                     correct += 1
+                if not answered:
+                    continue          # 未作答：不写评分、不写 reviews、不动 due/错题本
                 self._apply_grade(eqid, 4 if ok else 1, uid, 1 if it.get("timeout") else 0)
             score = round(correct / total * 100, 1) if total else 0
             db().execute("""INSERT INTO exam_history(title,total,correct,score,duration,ts,user_id)
                             VALUES(?,?,?,?,?,?,?)""", (title, total, correct, score, duration, now(), uid))
             db().commit()
-        return self._send(200, {"ok": True, "total": total, "correct": correct, "score": score})
+        return self._send(200, {"ok": True, "total": total, "correct": correct, "score": score,
+                                "answered": sum(1 for a in answered_flags if a),
+                                "blank": sum(1 for a in answered_flags if not a)})
 
 
     # ---------- 账号：注册 / 登录 / 退出 / 密码 ----------
@@ -1529,7 +1908,6 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 db().execute("INSERT INTO users(id,name,username,pw_hash,token,created) VALUES(?,?,?,?,?,?)",
                              (uid, name or username, username, pw_hash(pw), "", now()))
-                init_user_srs(uid)      # 新账号初始化一套空白进度
                 db().commit()
             except Exception:
                 db().rollback()     # 失败整体回滚，不留半截账号
@@ -1577,7 +1955,6 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 db().execute("INSERT INTO users(id,name,username,pw_hash,token,created,anon) VALUES(?,?,?,?,?,?,1)",
                              (uid, username, username, None, "", now()))
-                init_user_srs(uid)
                 db().commit()
             except Exception:
                 db().rollback()

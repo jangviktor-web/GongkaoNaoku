@@ -4,51 +4,103 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>考公脑库 · 间隔重复学习系统</title>
-<meta name="kg-app-ver" content="20261023a">
+<meta name="kg-app-ver" content="20261023p">
 <script>
+/* 四主题防闪烁：加载 CSS 前先定 data-theme。兼容旧 kg_theme(dark/light/auto)。 */
 (function(){
+  var real='B';
   try{
-    var t=localStorage.getItem('kg_theme')||'dark';
-    var real=t;
-    if(t==='auto'){ real=(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'; }
-    document.documentElement.setAttribute('data-theme',real);
+    var t=localStorage.getItem('kg_theme_v2')||'';
+    if(!t){ var old=localStorage.getItem('kg_theme')||''; t=(old==='light')?'A':(old==='auto'?'auto':(old==='dark'?'B':'auto')); }
+    if(t==='auto'){ t=(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'A':'B'; }
+    real=['A','B','C','D'].indexOf(t)>=0?t:'B';
     var fs=localStorage.getItem('kg_fontscale'); if(fs) document.documentElement.style.fontSize=fs+'px';
     if(localStorage.getItem('kg_focus')==='1') document.documentElement.setAttribute('data-focus','1');
-  }catch(e){ document.documentElement.setAttribute('data-theme','dark'); }
+    if(localStorage.getItem('kg_sidebar_collapsed')==='1') document.documentElement.setAttribute('data-sidebar-collapsed','1');
+  }catch(e){}
+  document.documentElement.setAttribute('data-theme',real);
 })();
 </script>
-<link rel="stylesheet" href="/static/style.css?v=20261023a">
+<link rel="stylesheet" href="/static/style.css?v=20261023p">
 </head>
 <body>
 <div id="layout">
   <aside id="sidebar">
     <div class="brand-row">
-      <div class="brand">📚 考公脑库<small>记忆曲线刷题系统</small></div>
+      <div class="brand">📚 <span class="brand-name">考公脑库<small>记忆曲线刷题系统</small></span></div>
+      <button id="sidebar-toggle" class="side-toggle" type="button" title="折叠/展开侧栏" aria-label="折叠或展开侧栏">◀</button>
       <div class="top-actions">
         <button id="user-name" class="user-chip" title="点击切换 / 新建账号">未登录</button>
         <button id="theme-toggle" class="theme-btn" title="切换主题（暗/亮/跟随系统）">☀️</button>
       </div>
     </div>
+    <!-- 美化第一批：侧栏按「学习 / 题库 / 我的」三组，折叠态只留图标、悬停飞出该组菜单 -->
     <nav id="nav">
-      <a href="#/">总览面板</a>
-      <a href="#/study">开始练习</a>
-      <a href="#/review">复习到期</a>
-      <a href="#/wrongbook">错题本</a>
-      <a href="#/favorites">我的收藏</a>
-      <a href="#/exam">模拟考试</a>
-      <a href="#/browse">真题浏览</a>
-      <a href="#/kadian">考点导航</a>
-      <a href="#/materials">材料组题</a>
-      <a href="#/doubts">疑点复核</a>
-      <a href="#/stats">数据统计</a>
-      <a href="#/settings">设置</a>
+      <div class="nav-group" data-group="study">
+        <div class="nav-group-title">学习</div>
+        <a href="#/" data-ico="🏠"><span class="ni">🏠</span><span class="nt">总览面板</span></a>
+        <a href="#/study" data-ico="✏️"><span class="ni">✏️</span><span class="nt">开始练习</span></a>
+        <a href="#/review" data-ico="🔁"><span class="ni">🔁</span><span class="nt">复习到期</span><span class="nav-badge" id="nav-review-badge" hidden>0</span></a>
+      </div>
+      <div class="nav-group" data-group="bank">
+        <div class="nav-group-title">题库</div>
+        <a href="#/exam" data-ico="📝"><span class="ni">📝</span><span class="nt">模拟考试</span></a>
+        <a href="#/browse" data-ico="🔎"><span class="ni">🔎</span><span class="nt">真题浏览</span></a>
+        <a href="#/kadian" data-ico="🧭"><span class="ni">🧭</span><span class="nt">考点导航</span></a>
+        <a href="#/materials" data-ico="📄"><span class="ni">📄</span><span class="nt">材料组题</span></a>
+      </div>
+      <div class="nav-group" data-group="mine">
+        <div class="nav-group-title">我的</div>
+        <a href="#/wrongbook" data-ico="📕"><span class="ni">📕</span><span class="nt">错题本</span></a>
+        <a href="#/favorites" data-ico="⭐"><span class="ni">⭐</span><span class="nt">我的收藏</span></a>
+        <a href="#/doubts" data-ico="❓"><span class="ni">❓</span><span class="nt">疑点复核</span></a>
+        <a href="#/stats" data-ico="📊"><span class="ni">📊</span><span class="nt">数据统计</span></a>
+        <a href="#/settings" data-ico="⚙️"><span class="ni">⚙️</span><span class="nt">设置</span></a>
+      </div>
     </nav>
     <div id="side-stats"></div>
   </aside>
+  <!-- 顶栏搜索（美化第一批）：Ctrl+K 聚焦，回车跳真题浏览并带关键词 -->
+  <div id="top-search-bar" class="top-search-bar" hidden>
+    <span>🔍</span><input id="global-search" type="search" placeholder="搜索题干 / 考点，回车跳转真题浏览…" aria-label="全局搜索">
+    <button id="global-search-go" type="button" aria-label="搜索">前往</button>
+    <kbd>Ctrl+K</kbd>
+  </div>
   <main id="app"><div class="loading">加载中…</div></main>
   <button id="focus-exit" class="focus-exit" title="退出专注模式">专注模式 · 点击退出</button>
 </div>
-<script src="/static/app.js?v=20261023a"></script>
+<!-- 手机底部 5 栏导航（第 7 条）：做题页由 html[data-study="1"] 隐藏 -->
+<nav id="mobile-nav" class="mobile-nav" aria-label="手机底部导航">
+  <a class="mnav-item" href="#/" data-route="#/" aria-label="总览面板"><span class="mnav-ico">🏠</span><span>总览</span></a>
+  <a class="mnav-item" href="#/study" data-route="#/study" aria-label="开始练习"><span class="mnav-ico">✏️</span><span>练习</span></a>
+  <a class="mnav-item" href="#/review" data-route="#/review" aria-label="复习到期"><span class="mnav-ico">🔁</span><span>复习</span><span id="mnav-review-badge" class="mnav-badge" hidden>0</span></a>
+  <a class="mnav-item" href="#/wrongbook" data-route="#/wrongbook" aria-label="错题本"><span class="mnav-ico">📕</span><span>错题</span></a>
+  <button class="mnav-item" id="mnav-more" type="button" aria-label="更多功能" aria-haspopup="dialog" aria-expanded="false"><span class="mnav-ico">⋯</span><span>更多</span></button>
+</nav>
+<div id="mnav-sheet" class="mnav-sheet" hidden>
+  <div class="mnav-sheet-mask" data-close-mnav></div>
+  <div class="mnav-sheet-panel" role="dialog" aria-modal="true" aria-label="更多功能">
+    <div class="mnav-sheet-head"><b>更多功能</b><button type="button" id="mnav-close" aria-label="关闭更多功能">关闭</button></div>
+    <nav class="mnav-sheet-links" aria-label="更多导航">
+      <div class="mnav-group"><div class="mnav-group-t">学习</div>
+        <a href="#/" data-route="#/">🏠 总览面板</a>
+        <a href="#/study" data-route="#/study">✏️ 开始练习</a>
+        <a href="#/review" data-route="#/review">🔁 复习到期</a></div>
+      <div class="mnav-group"><div class="mnav-group-t">题库</div>
+        <a href="#/exam" data-route="#/exam">📝 模拟考试</a>
+        <a href="#/browse" data-route="#/browse">🔎 真题浏览</a>
+        <a href="#/kadian" data-route="#/kadian">🧭 考点导航</a>
+        <a href="#/materials" data-route="#/materials">📄 材料组题</a></div>
+      <div class="mnav-group"><div class="mnav-group-t">我的</div>
+        <a href="#/wrongbook" data-route="#/wrongbook">📕 错题本</a>
+        <a href="#/favorites" data-route="#/favorites">⭐ 我的收藏</a>
+        <a href="#/doubts" data-route="#/doubts">❓ 疑点复核</a>
+        <a href="#/stats" data-route="#/stats">📊 数据统计</a>
+        <a href="#/settings" data-route="#/settings">⚙️ 设置</a></div>
+    </nav>
+  </div>
+</div>
+<script src="/static/app.js?v=20261023p"></script>
 <script>
 /* 兜底自救：8 秒后主区域仍是"加载中…"（旧版本缓存 / 脚本异常导致），
    就给出一键强制加载最新版的入口，避免页面永远卡在加载状态。 */
@@ -63,7 +115,7 @@ setTimeout(function () {
       + '<div style="opacity:.6;font-size:12px;margin-top:10px">也可以按 Ctrl+Shift+R（Mac 为 Cmd+Shift+R）硬刷新</div>'
       + '</div>';
     document.getElementById('kg-rescue').onclick = function () {
-      location.replace('/index.html?v=20261023a&t=' + Date.now());
+      location.replace('/index.html?v=20261023p&t=' + Date.now());
     };
   } catch (e) { }
 }, 8000);
