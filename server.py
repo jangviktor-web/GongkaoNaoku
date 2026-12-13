@@ -1459,7 +1459,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     run = 1
                 best = max(best, run); prev = dt
-            goal = int(get_setting("daily_goal", "20") or 20)
+            # 排雷批1②：目标按 user_id 隔离；新键缺省时回退旧全局值，平滑迁移不丢老用户设置。
+            _goal_raw = get_setting("daily_goal:" + uid)
+            if _goal_raw is None:
+                _goal_raw = get_setting("daily_goal", "20")
+            try:
+                goal = max(1, min(500, int(_goal_raw)))
+            except (TypeError, ValueError):
+                goal = 20
             today_n = q_one("SELECT COUNT(DISTINCT qid) n FROM reviews WHERE user_id=? AND date(ts)=?",
                             (uid, today()))["n"]
             return self._send(200, {"current": cur, "best": best, "goal": goal, "today": today_n})
@@ -1827,9 +1834,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True, "on": on})
 
     def api_goal(self, p):
-        v = max(1, min(500, int(p.get("value", 20) or 20)))
+        # 排雷批1②：按 user_id 隔离 + 验 token + 值域校验。
+        # 旧实现把所有用户目标存进全局 settings['daily_goal']，游客之间互相覆盖。
+        uid = need_uid(p.get("token"))   # 未登录 → 401（上层统一转）
+        raw = p.get("value")
+        # 值域校验：只接受 1~500 的整数（含纯数字字符串），非法值明确 400 不静默 clamp。
+        try:
+            if isinstance(raw, bool):
+                raise ValueError
+            v = int(raw)
+            if str(v) != str(raw).strip() and not isinstance(raw, int):
+                raise ValueError   # 拒绝 "20abc" / "20.5" 等宽松转换
+        except (TypeError, ValueError):
+            return self._send(400, {"error": "目标必须是 1~500 的整数"})
+        if v < 1 or v > 500:
+            return self._send(400, {"error": "目标必须在 1~500 之间"})
         with _LOCK:
-            db().execute("INSERT OR REPLACE INTO settings(key,value) VALUES('daily_goal',?)", (str(v),))
+            db().execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                         ("daily_goal:" + uid, str(v)))
             db().commit()
         return self._send(200, {"ok": True, "goal": v})
 

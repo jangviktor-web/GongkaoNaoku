@@ -382,7 +382,9 @@ html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand
   #sidebar{width:auto;height:auto;position:relative;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
   .brand-row{width:100%}
   #nav{flex-direction:row;margin:0;flex-wrap:wrap}#side-stats{display:none}
-  #app{padding:18px 14px}
+  /* 排雷批1①：手机端侧栏转为横向布局，不再占用内容列宽度，
+     必须重置桌面端的 max-width:calc(100vw - side-w - 8px)，否则 390px 屏被挤成窄条。 */
+  #app{padding:18px 14px;max-width:100%;width:100%}
 }
 
 /* ===== 功能6：用户芯片 / 账号弹窗 ===== */
