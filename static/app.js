@@ -4,7 +4,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = '20261213b';
+const APP_VER = '20261213c';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -691,6 +691,13 @@ async function startSession(cfg) {
   try { history.replaceState(null, '', '#/session'); } catch (e) { }
   renderCard();
   saveSession();
+  // 提速第3批：复习模式首题也后台预取严格卡（后续题由 doAnswer 末尾预取）。
+  if (cfg.mode === 'review' && res.cards.length) {
+    const first = res.cards[0];
+    API('/api/question?id=' + first.id + '&reveal=0')
+      .then(d => { if (d && d.card && state.session) state.session.prefetch = { qid: first.id, card: d.card }; })
+      .catch(() => { });
+  }
 }
 
 function renderCard(preserve) {
@@ -841,14 +848,20 @@ function renderAct() {
     }
   }
   act.querySelectorAll('.grade button').forEach(b => b.onclick = () => doGrade(+b.dataset.g));
-  document.getElementById('t-fav').onclick = async (e) => {
-    const on = !f.fav;
-    await POST('/api/fav', { id: c2id(), on });
+  document.getElementById('t-fav').onclick = (e) => {
+    // 提速第2批：乐观 UI —— 立即改视觉，后台落库，失败回滚。
+    const on = !f.fav, id = c2id(), btn = document.getElementById('t-fav');
+    const prev = f.fav;
     f.fav = on ? 1 : 0;
-    const btn = document.getElementById('t-fav');
     btn.classList.toggle('on', !!on); btn.textContent = on ? '★ 已收藏' : '☆ 收藏';
     toast(on ? '已收藏 ✓' : '已取消收藏', 'success');
     refreshSide(null, true);
+    POST('/api/fav', { id, on }).catch(() => {
+      f.fav = prev;   // 回滚
+      const b = document.getElementById('t-fav');
+      if (b) { b.classList.toggle('on', !!prev); b.textContent = prev ? '★ 已收藏' : '☆ 收藏'; }
+      toast('收藏保存失败，已恢复', 'error');
+    });
   };
   document.getElementById('t-note').onclick = () => toggleNote();
   document.getElementById('t-detail').onclick = () => { location.hash = '#/detail?id=' + c2id() + '&from=session'; };
@@ -864,12 +877,19 @@ function toggleNote() {
     <textarea id="note-ta" placeholder="写下你的思路、易错提醒、秒杀技巧…">${esc(f.note || '')}</textarea>
     <div class="row"><span class="note-saved" id="note-saved">${f.note_updated ? '上次保存 ' + esc(fmtNoteTime(f.note_updated)) : ''}</span>
     <button class="btn sm ok" id="note-save">保存笔记</button></div></div>`;
-  document.getElementById('note-save').onclick = async () => {
+  document.getElementById('note-save').onclick = () => {
+    // 提速第2批：乐观 UI —— 立即显示"已保存"，后台落库，失败提示可重试。
     const text = document.getElementById('note-ta').value.trim();
-    await POST('/api/note', { id: c2id(), text });
+    const prev = f.note, id = c2id();
     f.note = text;
-    document.getElementById('note-saved').textContent = text ? '已保存 ' + fmtNoteTime(new Date().toISOString()) : '已清空笔记';
+    const label = document.getElementById('note-saved');
+    label.textContent = text ? '已保存 ' + fmtNoteTime(new Date().toISOString()) : '已清空笔记';
     toast(text ? '笔记已保存 ✓' : '笔记已清空', 'success');
+    POST('/api/note', { id, text }).catch(() => {
+      f.note = prev;   // 回滚
+      if (label) label.textContent = '保存失败，请重试';
+      toast('笔记保存失败，请重试', 'error');
+    });
   };
 }
 
@@ -882,14 +902,34 @@ function uuidv4() {
   });
 }
 
+/* 提速第3批：复习模式作答后，后台预取下一题的严格卡（reveal=0，绝不含答案）。
+   缓存只存 {qid, card}，切题后 doReveal 命中即用，省一次公网往返。
+   严格安全：只取 reveal=0；非复习模式不预取（其切题本就零请求）。 */
+function prefetchNextCard() {
+  const S = state.session;
+  if (!S || S.mode !== 'review') return;         // 仅复习模式需要 reveal=0 卡
+  const next = S.queue[S.idx + 1];
+  if (!next) return;                             // 到本组末尾，交给 moreCards 处理
+  if (S.prefetch && S.prefetch.qid === next.id) return;   // 已预取过，不重复
+  API('/api/question?id=' + next.id + '&reveal=0')
+    .then(d => { if (d && d.card) S.prefetch = { qid: next.id, card: d.card }; })
+    .catch(() => { });                            // 预取失败静默，回退到按需请求
+}
+
 /* 复习第一步：拉严格卡（reveal=0，无答案/ask_model/verified），只显示选项供回忆作答。
    这一步不落库、不显示对错。真正作答由 doAnswer 完成。 */
 async function doReveal(showOptionsOnly) {
   const S = state.session, c = S.queue[S.idx];
-  try {
-    const d = await API('/api/question?id=' + c.id + '&reveal=0');
-    S.recallCard = d.card;
-  } catch (e) { return fatal(e); }
+  // 提速第3批：命中预取缓存直接用（且 qid 必须一致，防止切题后错配）。
+  if (S.prefetch && S.prefetch.qid === c.id && S.prefetch.card) {
+    S.recallCard = S.prefetch.card;
+    S.prefetch = null;                            // 一次性消费
+  } else {
+    try {
+      const d = await API('/api/question?id=' + c.id + '&reveal=0');
+      S.recallCard = d.card;
+    } catch (e) { return fatal(e); }
+  }
   if (showOptionsOnly) { S.phase = 'recall'; renderOptions(); return; }
   try { const d = await API('/api/question?id=' + c.id); S.full = d.card; } catch (e) { return fatal(e); }
   S.phase = 'answer'; renderOptions();
@@ -932,8 +972,13 @@ async function doAnswer(key) {
   refreshSide(null, true);   // 收尾2：侧栏统计即时刷新（今日已练计入 attempt）
   renderOptions();
   saveSession();
+  prefetchNextCard();        // 提速第3批：后台预取下一题严格卡（用户正看解析，不占等待）
 }
 
+/* 提速第2批：乐观 UI —— 点自评后立即切下一题，grade 落库转后台异步。
+   服务端 api_grade 对 attempt_key 完全幂等（重复提交返回 duplicate，不重算间隔），
+   故后台失败可安全重试；这是原 `await POST` 吞错语义的超集，不破坏 SRS/计数。
+   refreshSide 移到落库成功后执行，保证侧栏统计读到最新状态。 */
 async function doGrade(g) {
   const S = state.session, c = S.queue[S.idx];
   const dur = Date.now() - (S.qStart || Date.now());
@@ -942,8 +987,12 @@ async function doGrade(g) {
   // 旧会话（恢复的 v1 无 attemptKey）则退回原单步 grade，保证兼容。
   const body = { id: c.id, grade: g, choice: S.chosen || '' };
   if (S.attemptKey) body.attempt_key = S.attemptKey;
-  try { await POST('/api/grade', body); } catch (e) { }
-  refreshSide(null, true);
+  // 后台落库：失败重试 1 次（幂等安全）；仍失败则提示，不阻塞做题。
+  POST('/api/grade', body)
+    .then(() => refreshSide(null, true))
+    .catch(() => POST('/api/grade', body)
+      .then(() => refreshSide(null, true))
+      .catch(() => toast('自评保存失败，请检查网络', 'error')));
   S.idx++;
   if (S.idx >= S.queue.length) { await moreCards(); }
   renderCard();
@@ -983,11 +1032,15 @@ async function timeoutCurrent() {
   S.times.push(dur); stopLimitTimer();
   // 第 11 条：超时也走「作答即落库」——空选择落 attempt（服务端判错），再带 key 自评。
   if (!S.attemptKey) S.attemptKey = uuidv4();
-  try { await POST('/api/answer', { id: c.id, choice: '', attempt_key: S.attemptKey, timeout: 1 }); } catch (e) { }
-  try { await POST('/api/grade', { id: c.id, grade: 1, timeout: 1, attempt_key: S.attemptKey }); } catch (e) { }
+  const akey = S.attemptKey, qid = c.id;
+  // 提速第2批：先立即切题，落库转后台。grade 依赖 answer 先写入 attempt，
+  // 故放在 answer 的 .then 里串行发出（服务端幂等，失败可安全重试）。
+  POST('/api/answer', { id: qid, choice: '', attempt_key: akey, timeout: 1 })
+    .then(() => POST('/api/grade', { id: qid, grade: 1, timeout: 1, attempt_key: akey }))
+    .then(() => refreshSide(null, true))
+    .catch(() => toast('超时记录保存失败，请检查网络', 'error'));
   S.tally.done++; S.tally.wrong++; S.timeoutN = (S.timeoutN || 0) + 1;
-  S.counted = true; S.countedKey = S.attemptKey; S.answering = false;
-  refreshSide(null, true);
+  S.counted = true; S.countedKey = akey; S.answering = false;
   S.idx++;
   if (S.idx >= S.queue.length) { await moreCards(); }
   renderCard();
