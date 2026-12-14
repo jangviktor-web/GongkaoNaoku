@@ -704,6 +704,14 @@ async function startSession(cfg) {
   }
 }
 
+/* 选项正文：题库里部分选项的 label/html 就是字母本身（如 'A'），
+   前面已有 <span class="k">A</span>，正文再显示一次会变成「A A」重复字母。
+   这里当正文恰好等于选项 key 时留空，只保留左侧字母徽标。（纯显示修正，不碰判分） */
+function optBody(o) {
+  const raw = String(o.html || esc(o.label || '') || '').trim();
+  return raw === String(o.key || '') ? '' : raw;
+}
+
 function renderCard(preserve) {
   const S = state.session; const c = S.queue[S.idx];
   if (!c) { clearSession(); setStudyChrome(false); return finishSession(); }
@@ -783,7 +791,7 @@ function renderOptions() {
       // 第 15 条无障碍：可作答选项给 button 语义（role/tabindex/aria-label）+ 键盘可用。
       const a11y = clickable ? ` role="button" tabindex="0" aria-label="选项 ${esc(o.key)}"` : '';
       return `<div class="${cls}" ${clickable ? `data-key="${o.key}"` : ''}${a11y}>
-        <span class="k" aria-hidden="true">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k" aria-hidden="true">${o.key}</span><span class="body">${optBody(o)}</span>
         ${S.phase === 'answer' && o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
       </div>`;
     }).join('') + `</div>`;
@@ -1385,18 +1393,19 @@ async function viewDetail(id) {
     <span class="tag">${esc(c.region)} ${esc(c.year)}</span>
     <span class="tag ${esc(s ? s.status : 'new')}">${{ new: '未学', learning: '学习中', review: '复习中' }[s ? s.status : 'new'] || ''}</span>
     <span class="tag">下次复习 ${s ? esc(s.due) : '—'}</span>
+    ${c.doubt ? (c.doubt_status === 'resolved' ? '<span class="tag review" id="d-doubt-tag">✓ 疑点已复核</span>' : '<span class="tag learning" id="d-doubt-tag">❓ 疑点待复核</span>') : ''}
   </div>
-  <h1 style="font-size:20px">${esc(safeTitle(c.kadian))}</h1>
+  <h1>${esc(safeTitle(c.kadian))}</h1>
   <p class="sub">${esc(c.paper || '')}</p>
   <div class="qtools">
     <button class="qtool ${c.fav ? 'on' : ''}" id="d-fav">${c.fav ? '★ 已收藏' : '☆ 收藏'}</button>
-    <button class="qtool ${c.doubt_status === 'resolved' ? 'on' : ''}" id="d-doubt">${c.doubt_status === 'resolved' ? '✓ 疑点已复核' : '⚑ 标记疑点已复核'}</button>
+    <button class="qtool ${c.doubt_status === 'resolved' ? 'on' : ''}" id="d-doubt">${c.doubt_status === 'resolved' ? '撤销复核' : '标记已复核'}</button>
   </div>
   ${c.ask_model ? `<div class="askmodel">💡 问法模型：${esc(c.ask_model)}</div>` : ''}
   ${c.material ? `<details open class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
   <div class="stem">${c.stem}</div>
   <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''}">
-    <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+    <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
     ${o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔</span>' : ''}</div>`).join('')}</div>
   <div class="answer-line right">正确答案：${esc(c.answer)}</div>
   <div class="note-box"><h4>📝 我的笔记</h4>
@@ -1429,7 +1438,10 @@ async function viewDetail(id) {
     await POST('/api/doubt', { id: c.id, status: resolved ? 'resolved' : '' });
     c.doubt_status = resolved ? 'resolved' : '';
     const b = document.getElementById('d-doubt'); b.classList.toggle('on', resolved);
-    b.textContent = resolved ? '✓ 疑点已复核' : '⚑ 标记疑点已复核';
+    b.textContent = resolved ? '撤销复核' : '标记已复核';
+    // 同步 qhead 里的独立状态标签，避免动作与状态粘连在同一按钮上
+    const tag = document.getElementById('d-doubt-tag');
+    if (tag) { tag.className = 'tag ' + (resolved ? 'review' : 'learning'); tag.textContent = resolved ? '✓ 疑点已复核' : '❓ 疑点待复核'; }
   };
 }
 
@@ -1596,21 +1608,34 @@ async function viewMaterials() {
   const q = new URLSearchParams(location.hash.split('?')[1] || '');
   // 默认仍是资料分析（材料组主力），用户可切换为"全部"看其他模块。
   const module = q.has('module') ? q.get('module') : '资料分析', kw = q.get('q') || '';
+  const page = Math.max(1, +q.get('page') || 1);
+  const PAGE_SIZE = 12;
   loading('加载材料组…');
   const p = new URLSearchParams(); p.set('size', '100');
   if (module) p.set('module', module); if (kw) p.set('q', kw);
   const res = await API('/api/materials?' + p);
-  MATREFS = res.rows.map(r => r.ref);
+  // 增量渲染：首屏只渲染一页（PAGE_SIZE 组），不一次性铺满 100 组 DOM。
+  const rows = res.rows || [];
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const cur = Math.min(page, pages);
+  const slice = rows.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
+  MATREFS = slice.map(r => r.ref);   // startMat(i) 只索引当前页切片
+  const mkPage = pg => {
+    const nq = new URLSearchParams();
+    nq.set('module', module); if (kw) nq.set('q', kw); nq.set('page', pg);
+    return '#/materials?' + nq.toString();
+  };
   const setHash = over => {
     const nq = new URLSearchParams();
     const mm = over && 'module' in over ? over.module : module;
     const kk = over && 'q' in over ? over.q : kw;
     nq.set('module', mm);   // 空串=全部，也要写进 hash 以覆盖默认"资料分析"
     if (kk) nq.set('q', kk);
+    nq.set('page', '1');   // 筛选后页码重置
     location.hash = '#/materials?' + nq.toString();
   };
   app.innerHTML = `
-  <h1>材料组题</h1><p class="sub">按同一段材料成组出题，整组一起练最贴近真实考场 · 共 ${res.rows.length} 组</p>
+  <h1>材料组题</h1><p class="sub">按同一段材料成组出题，整组一起练最贴近真实考场 · 共 ${rows.length} 组${rows.length > 100 ? '（显示前 100 组）' : ''}</p>
   <div class="filters card">
     <label class="fld">模块<select id="ma-mod"><option value="">全部</option>
       ${BOOT.modules.map(x => `<option ${module === x.module ? 'selected' : ''} value="${esc(x.module)}">${esc(x.module)}</option>`).join('')}</select></label>
@@ -1618,13 +1643,17 @@ async function viewMaterials() {
     <button class="btn" id="ma-go">筛选</button>
   </div>
   <div class="grid g2" style="margin-top:16px">
-    ${res.rows.map((r, i) => `<div class="card kd-card" onclick="startMat(${i})">
+    ${slice.map((r, i) => `<div class="card kd-card" onclick="startMat(${i})">
       <div class="row" style="justify-content:space-between"><b>📄 材料组 ${r.image_only ? '<span class="tag">图表</span>' : ''}</b><span class="tag">${r.n} 题</span></div>
       <div class="sub" style="margin:8px 0;line-height:1.5">${esc(r.snippet)}</div>
       <div class="row"><span class="btn sm ghost">整组开练 →</span></div>
     </div>`).join('')}
   </div>
-  ${!res.rows.length ? '<div class="empty">没有匹配的材料组，换个模块或关键词试试。</div>' : ''}`;
+  ${!rows.length ? '<div class="empty">没有匹配的材料组，换个模块或关键词试试。</div>' : ''}
+  ${pages > 1 ? `<div class="pager">
+    ${cur > 1 ? `<a class="btn ghost" href="${mkPage(cur - 1)}">← 上一页</a>` : ''}
+    <span>第 ${cur} / ${pages} 页 · 共 ${rows.length} 组</span>
+    ${cur < pages ? `<a class="btn ghost" href="${mkPage(cur + 1)}">下一页 →</a>` : ''}</div>` : ''}`;
   const mi = document.getElementById('ma-mod'), qi = document.getElementById('ma-q');
   mi.onchange = () => setHash({ module: mi.value });
   qi.oninput = () => { clearTimeout(_matSearchTimer); _matSearchTimer = setTimeout(() => setHash({ q: qi.value.trim() }), 300); };
@@ -1861,7 +1890,7 @@ function renderExam() {
   <div class="qhead"><span class="tag">${esc(c.module)}/${esc(c.category)}</span><span class="tag">${esc((c.kadian || '').split('/').pop().slice(0, 22))}</span></div>
   <div class="stem exam-q">${c.stem || '<i>（题干为图片）</i>'}</div>
   <div class="opts">${c.options.map(o => `<div class="opt ${it.chosen === o.key ? 'sel' : ''}" data-key="${o.key}">
-    <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span></div>`).join('')}</div>
+    <span class="k">${o.key}</span><span class="body">${optBody(o)}</span></div>`).join('')}</div>
   <div class="row" style="margin-top:20px;justify-content:space-between">
     <button class="btn ghost" ${E.cur === 0 ? 'disabled' : ''} onclick="examGoto(${E.cur - 1})">← 上一题</button>
     <div class="row">
@@ -1952,9 +1981,9 @@ function examReview() {
       <div class="row" style="justify-content:space-between"><b>第 ${i + 1} 题</b>
         <span class="tag ${ok ? 'review' : 'learning'}">${ok ? '✓ 正确' : (x.chosen ? '✗ 选' + x.chosen + '，应' + c.answer : '未作答，应' + c.answer)}</span></div>
       ${c.material ? `<details class="material-wrap" style="margin:8px 0"><summary style="cursor:pointer;color:var(--brand)">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
-      <div class="stem" style="font-size:15px;margin:10px 0">${c.stem}</div>
+      <div class="stem" style="margin:10px 0">${c.stem}</div>
       <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${x.chosen === o.key && !o.is_answer ? 'wrong' : ''}">
-        <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         ${x.chosen === o.key && !o.is_answer ? '<span style="color:var(--bad);font-weight:800">✗ 你选的</span>' : ''}
         ${o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}</div>`).join('')}</div>
     </div>`;
@@ -2221,7 +2250,14 @@ function toggleTheme() {
   setTheme(next);
 }
 function getFont() { try { return +(localStorage.getItem('kg_fontscale')) || 15; } catch (e) { return 15; } }
-function setFont(px) { try { localStorage.setItem('kg_fontscale', px); } catch (e) { } document.documentElement.style.fontSize = px + 'px'; }
+/* 统一字号变量：写入 --fs 供正文/题干/选项/卡片等派生，同时保留 html font-size 兜底。
+   注意：body 等元素改为 var(--fs) 派生后，单纯改 html font-size 不再影响它们，
+   所以这里必须写 --fs（旧版本只写 html font-size，导致选 19 后 body 仍 15px）。 */
+function setFont(px) {
+  try { localStorage.setItem('kg_fontscale', px); } catch (e) { }
+  document.documentElement.style.setProperty('--fs', px + 'px');
+  document.documentElement.style.fontSize = px + 'px';
+}
 function isFocus() { return document.documentElement.getAttribute('data-focus') === '1'; }
 function setFocus(on) {
   if (on) document.documentElement.setAttribute('data-focus', '1'); else document.documentElement.removeAttribute('data-focus');

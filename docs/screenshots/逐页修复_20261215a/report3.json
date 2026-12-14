@@ -1,0 +1,144 @@
+{
+  "desktop": {
+    "题目详情": {
+      "sw": 1440,
+      "cw": 1440,
+      "overflow": false,
+      "keys": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "bodies": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "doubtTag": [
+        "❓ 疑点待复核"
+      ],
+      "doubtBtn": "标记已复核",
+      "js": [],
+      "http": []
+    },
+    "作答后": {
+      "sw": 1440,
+      "cw": 1440,
+      "overflow": false,
+      "reveal": true,
+      "grade": true,
+      "opts": true,
+      "answered": 2,
+      "js": [],
+      "http": []
+    },
+    "待自评": {
+      "sw": 1440,
+      "cw": 1440,
+      "overflow": false,
+      "heading": "待自评作答（3）",
+      "rows": 3,
+      "empty": false,
+      "js": [],
+      "http": []
+    }
+  },
+  "mobile": {
+    "题目详情": {
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "keys": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "bodies": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "doubtTag": [
+        "❓ 疑点待复核"
+      ],
+      "doubtBtn": "标记已复核",
+      "js": [],
+      "http": []
+    },
+    "作答后": {
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "reveal": true,
+      "grade": true,
+      "opts": true,
+      "answered": 2,
+      "js": [],
+      "http": []
+    },
+    "待自评": {
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "heading": "待自评作答（4）",
+      "rows": 4,
+      "empty": false,
+      "js": [],
+      "http": []
+    }
+  },
+  "themes_answer": {
+    "A": {
+      "theme": "A",
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "js": [],
+      "http": []
+    },
+    "B": {
+      "theme": "B",
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "js": [],
+      "http": []
+    },
+    "C": {
+      "theme": "C",
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "js": [],
+      "http": []
+    },
+    "D": {
+      "theme": "D",
+      "sw": 390,
+      "cw": 390,
+      "overflow": false,
+      "js": [],
+      "http": []
+    }
+  },
+  "doubt_state": {
+    "初始": {
+      "tag": "❓ 疑点待复核",
+      "btn": "标记已复核"
+    },
+    "点复核后": {
+      "tag": "✓ 疑点已复核",
+      "btn": "撤销复核"
+    },
+    "撤销后": {
+      "tag": "❓ 疑点待复核",
+      "btn": "标记已复核"
+    },
+    "js": [],
+    "http": []
+  }
+}

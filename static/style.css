@@ -61,10 +61,13 @@ html[data-theme="D"]{
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
+/* 统一字号变量 --fs：默认 15px，由设置页 setFont() 内联覆盖。
+   旧版只改 html font-size，body 固定 15px 导致字号设置无效；这里 body 改用变量。 */
+html{--fs:15px}
 body{
   font-family:"PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
   background:var(--app-bg);background-attachment:fixed;
-  color:var(--txt);font-size:15px;line-height:1.65;
+  color:var(--txt);font-size:var(--fs);line-height:1.65;
   transition:background .25s,color .25s;
 }
 #layout{display:flex;min-height:100vh}
@@ -334,8 +337,10 @@ input.invalid{border-color:var(--bad)!important;box-shadow:0 0 0 2px rgba(239,68
 .exam-result .score{font-size:56px;font-weight:800;line-height:1}
 
 /* ===== 统计：热力图 / 目标环 / 正确率 ===== */
-.heat-wrap{overflow:auto;padding-bottom:6px}
-.heat-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,13px);gap:3px;width:max-content}
+/* 问题2：热力图容器限定在卡片宽度内，允许容器内横滑，绝不撑破整页。
+   桌面保持原样；手机端（见文末媒体查询）缩小格子以尽量完整显示。 */
+.heat-wrap{overflow-x:auto;overflow-y:hidden;max-width:100%;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+.heat-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,13px);gap:3px;width:max-content;max-width:none}
 /* 美化第一批：继续学习大卡 + 今日目标进度环 */
 .resume-card{border-radius:var(--radius)}
 .goal-ring{width:120px;height:120px;margin:6px auto;border-radius:50%;
@@ -368,9 +373,10 @@ input.invalid{border-color:var(--bad)!important;box-shadow:0 0 0 2px rgba(239,68
 html[data-focus="1"] #sidebar{display:none}
 html[data-focus="1"] #app{max-width:760px;margin:0 auto}
 .focus-exit{display:none}
-html[data-focus="1"] .focus-exit{display:block;position:fixed;left:50%;bottom:18px;transform:translateX(-50%);
+html[data-focus="1"] .focus-exit{display:block;position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);
   background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:99px;
-  padding:8px 18px;font-size:13px;cursor:pointer;z-index:20}
+  padding:10px 20px;min-height:44px;font-size:13px;cursor:pointer;z-index:60;
+  box-shadow:0 -6px 18px -12px rgba(0,0,0,.8)}
 html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand)}
 
 /* ===== 手机底部 5 栏导航（第 7 条，≤640px 显示） ===== */
@@ -385,6 +391,14 @@ html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand
   /* 排雷批1①：手机端侧栏转为横向布局，不再占用内容列宽度，
      必须重置桌面端的 max-width:calc(100vw - side-w - 8px)，否则 390px 屏被挤成窄条。 */
   #app{padding:18px 14px;max-width:100%;width:100%}
+  /* 问题5：手机顶栏压缩——品牌/游客/主题按钮尽量一行；隐藏无意义的侧栏折叠按钮；
+     保留的按钮点击区≥40px，副标题缩小避免挤占空间。 */
+  .brand-row{flex-wrap:nowrap;align-items:center;gap:8px}
+  .brand-row .top-actions{flex-basis:auto;margin-left:auto}
+  .brand{font-size:17px}
+  .brand small{font-size:10px;margin-top:0}
+  #sidebar-toggle{display:none}
+  .user-chip,.theme-btn{min-height:40px;display:inline-flex;align-items:center}
 }
 
 /* ===== 功能6：用户芯片 / 账号弹窗 ===== */
@@ -502,7 +516,10 @@ html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand
   /* 手机导航改底部 5 栏；顶部旧导航只在大屏保留 */
   #nav{display:none !important}
   #app{padding-bottom:calc(74px + env(safe-area-inset-bottom,0px))}
-  .focus-exit{bottom:calc(74px + env(safe-area-inset-bottom,0px))}
+  /* 问题1：专注模式隐藏底部导航，退出按钮独占底部（z-index 60 > 一切），
+     退出后 setFocus(false) 移除 data-focus，导航/顶栏自动恢复。 */
+  html[data-focus="1"] .mobile-nav{display:none}
+  html[data-focus="1"] #app{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
   .mobile-nav{
     display:flex;position:fixed;left:0;right:0;bottom:0;z-index:50;
     height:calc(58px + env(safe-area-inset-bottom,0px));
@@ -521,8 +538,10 @@ html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand
     padding:0 5px;border-radius:99px;background:var(--bad);color:#fff;
     font-size:11px;font-weight:800;line-height:18px;text-align:center}
   html[data-study="1"] .mobile-nav{display:none}
-  /* 做题页底部留白要盖过吸底自评区(约96px)+安全区，避免挡住 C/D 选项与正确项 */
-  html[data-study="1"] #app{padding-bottom:calc(150px + env(safe-area-inset-bottom,0px))}
+  /* 问题10：做题页底部留白要盖过吸底自评区(约110px)+解析末尾+安全区，
+     避免挡住 C/D 选项、正确答案与解析最后一段；解析区再单独留一段尾距。 */
+  html[data-study="1"] #app{padding-bottom:calc(190px + env(safe-area-inset-bottom,0px))}
+  html[data-study="1"] #app .reveal{margin-bottom:24px}
   /* 做题页自评按钮吸底：用 fixed 而不是 sticky，长解析不用滚到底 */
   .grade{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom,0px));
     z-index:40;margin:0;padding:10px;
@@ -534,9 +553,11 @@ html[data-focus="1"] .focus-exit:hover{color:var(--txt);border-color:var(--brand
   .mnav-sheet{display:block;position:fixed;inset:0;z-index:80}
   .mnav-sheet[hidden]{display:none}
   .mnav-sheet-mask{position:absolute;inset:0;background:rgba(0,0,0,.45)}
-  .mnav-sheet-panel{position:absolute;left:0;right:0;bottom:0;max-height:72vh;overflow:auto;
+  /* 问题11：更多面板可滚动到底，最后一项「设置」完整可见；抬高手势滚动与底部留白。 */
+  .mnav-sheet-panel{position:absolute;left:0;right:0;bottom:0;max-height:82vh;overflow-y:auto;overflow-x:hidden;
+    -webkit-overflow-scrolling:touch;overscroll-behavior:contain;
     background:var(--card);border-top:1px solid var(--line);border-radius:18px 18px 0 0;
-    padding:12px 14px calc(16px + env(safe-area-inset-bottom,0px))}
+    padding:12px 14px calc(28px + env(safe-area-inset-bottom,0px))}
   .mnav-sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
   .mnav-sheet-head button{min-height:44px;padding:0 14px;border:1px solid var(--line);
     border-radius:10px;background:var(--panel);color:var(--txt);font-weight:700;cursor:pointer}
@@ -576,3 +597,34 @@ html[data-theme="D"] .resume-card{border:2px solid var(--pri);
 .tc-name{font-size:13px;font-weight:700}
 .tc-check{color:var(--pri);font-weight:800;font-size:13px;visibility:hidden}
 .theme-card.on .tc-check{visibility:visible}
+
+/* ===== 统一字号派生（逐页修复·问题3）=====
+   body 已改为 var(--fs)。此处把原先写死 px 的正文/标题/题干/选项/卡片文字
+   改为按 --fs 等比缩放（系数=原px/15，故 15px 时外观完全不变，19px 时同步放大）。
+   用 #app 提升特异性覆盖前文绝对 px 规则；内联 style 的字号在 JS 侧单独移除。 */
+#app h1{font-size:calc(var(--fs) * 1.6)}
+#app h2{font-size:calc(var(--fs) * 1.2)}
+#app .sub{font-size:calc(var(--fs) * 0.9)}
+#app .stem{font-size:calc(var(--fs) * 1.1)}
+#app .answer-line{font-size:calc(var(--fs) * 1.0667)}
+#app table{font-size:calc(var(--fs) * 0.9)}
+#app .material{font-size:calc(var(--fs) * 0.9333)}
+#app .reveal .sec{font-size:calc(var(--fs) * 0.9667)}
+#app .opt .body,#app .opt .k{font-size:calc(var(--fs) * 1)}
+#app .qtool{font-size:calc(var(--fs) * 0.8667)}
+#app .note-box textarea{font-size:calc(var(--fs) * 0.9333)}
+#app select,#app input,#app textarea{font-size:calc(var(--fs) * 0.9333)}
+
+/* ===== 逐页修复补充样式 ===== */
+/* 问题4：复习到期/待自评空状态——图标、文字、按钮统一居中 */
+.empty .row{justify-content:center}
+.empty .big{display:block;margin:0 auto}
+/* 问题7：真题浏览/收藏「详情」、疑点「查看完整题」等小按钮点击区≥40px */
+.linkback{display:inline-flex;align-items:center;min-height:40px;padding:6px 8px}
+/* 问题9：桌面练习/模考题目区合理最大宽度并居中，避免选项拉到 1124px。
+   设置卡本就 max-width:640 居中，这里让题干/选项/解析/工具栏同宽居中，视觉协调。 */
+#app .stem,#app .opts,#app .answer-line,#app .qtools,#app .reveal,#app .note-box{
+  max-width:860px;margin-left:auto;margin-right:auto}
+@media(max-width:820px){
+  #app .stem,#app .opts,#app .answer-line,#app .qtools,#app .reveal,#app .note-box{max-width:100%}
+}

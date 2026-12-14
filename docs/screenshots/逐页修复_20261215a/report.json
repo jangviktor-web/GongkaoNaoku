@@ -1,0 +1,254 @@
+{
+  "desktop": {
+    "总览": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "练习": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "复习": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "模考": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "浏览": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "考点": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "材料": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "错题": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "收藏": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "疑点": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "统计": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "设置": {
+      "sw": 1440,
+      "cw": 1440,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    }
+  },
+  "mobile": {
+    "总览": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "练习": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "复习": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "模考": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "浏览": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "考点": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "材料": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "错题": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "收藏": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "疑点": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "统计": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    },
+    "设置": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px",
+      "overflow": false
+    }
+  },
+  "themes": {
+    "A": "A",
+    "B": "B",
+    "C": "C",
+    "D": "D"
+  },
+  "fonts": {
+    "14": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "14px",
+      "htmlFont": "14px",
+      "fs": "14px"
+    },
+    "15": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "15px",
+      "htmlFont": "15px",
+      "fs": "15px"
+    },
+    "19": {
+      "sw": 390,
+      "cw": 390,
+      "bodyFont": "19px",
+      "htmlFont": "19px",
+      "fs": "19px"
+    }
+  },
+  "checks": {
+    "desktop_js_errors": [],
+    "desktop_http_errors": [],
+    "mobile_js_errors": [],
+    "mobile_http_errors": [],
+    "focus": {
+      "exitVisible": true,
+      "exitBottom": 826,
+      "exitH": 44,
+      "navDisplay": "none",
+      "z": "60",
+      "nav_after_exit": "flex"
+    },
+    "more_panel": {
+      "scrollH": 542,
+      "clientH": 542,
+      "scrollable": false,
+      "lastText": "⚙️ 设置",
+      "lastBottom": 816,
+      "vh": 844
+    },
+    "desktop_answer_width": {
+      "optsW": null,
+      "stemW": null,
+      "vw": 1440
+    }
+  }
+}

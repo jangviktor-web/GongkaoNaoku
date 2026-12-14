@@ -1,0 +1,82 @@
+{
+  "heatmap": {
+    "found": true,
+    "wrapW": 320,
+    "gridW": 429,
+    "wrapRight": 355,
+    "gridRight": 464,
+    "canScroll": true,
+    "sw": 390,
+    "cw": 390,
+    "overflow": false
+  },
+  "desktop_answer": {
+    "before": {
+      "opts": true,
+      "keys": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "bodies": [
+        "见怪不怪  单纯  迷乱",
+        "唾手可得  简单  沉迷",
+        "习以为常  平凡  陶醉",
+        "司空见惯  寻常  沉醉"
+      ]
+    },
+    "after": {
+      "optsW": 860,
+      "stemW": 860,
+      "vw": 1440,
+      "optsLeft": 406,
+      "optsRight": 1266
+    }
+  },
+  "detail_dedup": {
+    "keys": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "bodies": [
+      "",
+      "",
+      "",
+      ""
+    ],
+    "full": [
+      "A",
+      "B",
+      "C\n    ✔",
+      "D"
+    ],
+    "doubtTags": [
+      "判断推理/图形推理",
+      "甘肃 2024",
+      "未学",
+      "下次复习"
+    ]
+  },
+  "materials_paging": {
+    "cards": 12,
+    "pager": "第 1 / 9 页 · 共 100 组\n    下一页 →",
+    "hasNext": true
+  },
+  "mobile_answer": {
+    "appPadBottom": "190px",
+    "gradeFound": true,
+    "gradePos": "fixed",
+    "gradeBottom": "10px",
+    "revealFound": true,
+    "revealMargin": "24px",
+    "tail": {
+      "lastSec": "📘 官方解析第一步：找出定义关键词。\n",
+      "lastBottom": 563,
+      "gradeTop": 682,
+      "clear": true
+    }
+  }
+}
