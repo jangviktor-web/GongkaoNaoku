@@ -99,6 +99,30 @@ def today():
 def now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
+# 排雷批3：SRS 自然日固定按 UTC+8（不依赖部署机时区配置），用于同日同题去重。
+_CST = datetime.timezone(datetime.timedelta(hours=8))
+
+def srs_day_now():
+    """UTC+8 自然日 YYYY-MM-DD。"""
+    return datetime.datetime.now(_CST).date().isoformat()
+
+def srs_due_cap():
+    """interval 封顶后的统一 due：UTC+8 今天 + 365 天。"""
+    return (datetime.date.fromisoformat(srs_day_now()) + datetime.timedelta(days=365)).isoformat()
+
+# 排雷批3：有效学习事件过滤——同日重复轨迹(day_dup=1)/未推进轨迹(srs_applied=0)
+# 不得进入 streak / studied_today / heatmap 等聚合统计。旧数据无这两列(NULL)按有效计入。
+VALID_REVIEW = "IFNULL(srs_applied,1)=1 AND IFNULL(day_dup,0)=0"
+
+def study_events(uid):
+    """统一「有效学习事件」口径：attempts（作答即计，含未自评）+ reviews（有效评分，
+    排除 day_dup 轨迹），按 (用户, 日期, qid) 去重。UNION 天然去重。
+    返回 (子查询SQL, 参数元组)，子查询列: qid, d(date)。供 studied_today/streak/heatmap 共用，
+    确保今日与历史日期口径完全一致。"""
+    sql = ("(SELECT qid, date(ts) d FROM attempts WHERE user_id=? "
+           "UNION SELECT qid, date(ts) d FROM reviews WHERE user_id=? AND " + VALID_REVIEW + ")")
+    return sql, (uid, uid)
+
 _APP_VER = {"v": None, "mtime": None}
 
 def app_ver():
@@ -411,6 +435,22 @@ def ensure_tables():
         ts TEXT,
         PRIMARY KEY(user_id, exam_key));
     """)
+    # 排雷批3：SRS 机制加固字段（幂等加列，已存在则忽略）
+    # - reviews：保留用户原始 grade，另记 effective_grade；记录 srs_day / 是否推进 / 是否同日轨迹
+    # - srs：记录最近一次真正推进的自然日与首评对错（同日同题不对称去重）
+    for _ddl in (
+        "ALTER TABLE reviews ADD COLUMN effective_grade INTEGER",
+        "ALTER TABLE reviews ADD COLUMN srs_day TEXT",
+        "ALTER TABLE reviews ADD COLUMN srs_applied INTEGER DEFAULT 1",
+        "ALTER TABLE reviews ADD COLUMN day_dup INTEGER DEFAULT 0",
+        "ALTER TABLE srs ADD COLUMN dup_day TEXT",
+        "ALTER TABLE srs ADD COLUMN dup_day_correct INTEGER",
+    ):
+        try:
+            db().execute(_ddl)
+        except Exception:
+            pass   # 列已存在（SQLite 无 IF NOT EXISTS COLUMN）
+    db().commit()
     # 第二批四主题：账号级主题偏好（游客也存，本地无痕；跨设备凭账号同步）
     try:
         db().execute("ALTER TABLE users ADD COLUMN theme TEXT DEFAULT ''")
@@ -1240,13 +1280,13 @@ class Handler(BaseHTTPRequestHandler):
             total_q = q_total()
             due_new = max(0, total_q - learned)   # 没进度行的题都算新题，不必预铺行
             due_rev = q_one("SELECT COUNT(*) n FROM srs WHERE user_id=? AND status!='new' AND due<=?", (uid, t))["n"]
-            # 收尾2：今日已练计入「作答即落库」的 attempt（作答瞬间即更新，不等自评/刷新）；
-            # reviews+attempts 按 qid 去重，不与统计口径双计。
-            studied_today = q_one("""SELECT COUNT(DISTINCT qid) n FROM (
-                                    SELECT qid FROM reviews WHERE user_id=? AND date(ts)=?
-                                    UNION SELECT qid FROM attempts WHERE user_id=? AND date(ts)=?
-                                  )""", (uid, t, uid, t))["n"]
-            wrong_n = q_one("SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0", (uid,))["n"]
+            # 批3：今日已练用统一「有效学习事件」口径（attempts 作答即计含未自评 + 有效 reviews，
+            # 排除 day_dup 轨迹），按 (日期,qid) 去重；与 streak.today 完全一致。
+            ev, evargs = study_events(uid)
+            studied_today = q_one(f"SELECT COUNT(*) n FROM {ev} WHERE d=?", (*evargs, t))["n"]
+            # 批3：侧栏错题数统一为「待重练」口径（active），与错题本 pending 一致。
+            wrong_n = q_one("""SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0
+                               AND IFNULL(wb_status,'active')='active'""", (uid,))["n"]
             fav_n = q_one("SELECT COUNT(*) n FROM favorites WHERE user_id=?", (uid,))["n"]
             by_mod = q_all("""SELECT q.module m, COUNT(*) total,
                               SUM(CASE WHEN s.qid IS NOT NULL AND s.status!='new' THEN 1 ELSE 0 END) learned
@@ -1306,8 +1346,10 @@ class Handler(BaseHTTPRequestHandler):
                                 WHERE s.wrong>0 AND IFNULL(s.wb_status,'active')='active'{cond}
                                 ORDER BY RANDOM() LIMIT ?""", (uid, *args, size))
             elif mode == "wrong":
+                # 批3：待重练口径——排除已移出错题本的题（与 pending/active 一致）
                 rows = q_all(f"""SELECT q.* {J}
-                                WHERE s.wrong>0{cond} ORDER BY s.wrong DESC, s.ease ASC LIMIT ?""",
+                                WHERE s.wrong>0 AND IFNULL(s.wb_status,'active')='active'{cond}
+                                ORDER BY s.wrong DESC, s.ease ASC LIMIT ?""",
                              (uid, *args, size))
             elif mode == "review":
                 rows = q_all(f"""SELECT q.* {J}
@@ -1440,14 +1482,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/heatmap":
             days = max(30, min(365, _int(g("days"), 120)))
             uid = need_uid(g("token"))
-            rows = q_all("""SELECT date(ts) d, COUNT(*) n FROM reviews WHERE user_id=?
-                            GROUP BY date(ts) ORDER BY d DESC LIMIT ?""", (uid, days))
+            ev, evargs = study_events(uid)
+            rows = q_all(f"""SELECT d, COUNT(*) n FROM {ev}
+                            GROUP BY d ORDER BY d DESC LIMIT ?""", (*evargs, days))
             return self._send(200, {"days": [{"d": r["d"], "n": r["n"]} for r in reversed(rows)]})
 
         if path == "/api/streak":
             uid = need_uid(g("token"))
-            dates = [r["d"] for r in q_all("""SELECT DISTINCT date(ts) d FROM reviews
-                                              WHERE user_id=? ORDER BY d DESC""", (uid,))]
+            ev, evargs = study_events(uid)
+            dates = [r["d"] for r in q_all(f"SELECT DISTINCT d FROM {ev} ORDER BY d DESC", evargs)]
             dset = set(dates)
             cur = 0
             probe = datetime.date.today()
@@ -1474,8 +1517,8 @@ class Handler(BaseHTTPRequestHandler):
                 goal = max(1, min(500, int(_goal_raw)))
             except (TypeError, ValueError):
                 goal = 20
-            today_n = q_one("SELECT COUNT(DISTINCT qid) n FROM reviews WHERE user_id=? AND date(ts)=?",
-                            (uid, today()))["n"]
+            # 批3：与 studied_today 用同一事件口径（作答即计、排除 day_dup 轨迹）。
+            today_n = q_one(f"SELECT COUNT(*) n FROM {ev} WHERE d=?", (*evargs, today()))["n"]
             return self._send(200, {"current": cur, "best": best, "goal": goal, "today": today_n})
 
         if path == "/api/accuracy":
@@ -1578,11 +1621,14 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---------- 功能1：错题本统计 ----------
         if path == "/api/wrongbook/stats":
+            # 批3：统一待重练口径。pending=active，mastered=cleared，total=pending+mastered。
             uid = need_uid(g("token"))
-            total = q_one("SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0", (uid,))["n"]
+            pending = q_one("""SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0
+                               AND IFNULL(wb_status,'active')='active'""", (uid,))["n"]
             mastered = q_one("""SELECT COUNT(*) n FROM srs WHERE user_id=? AND wrong>0
                                 AND wb_status='cleared'""", (uid,))["n"]
-            return self._send(200, {"total": total, "mastered": mastered, "pending": total - mastered})
+            total = pending + mastered
+            return self._send(200, {"total": total, "mastered": mastered, "pending": pending})
 
         # ---------- 功能4：题干关键词搜题 ----------
         if path == "/api/search":
@@ -1679,38 +1725,92 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "no api"})
 
     # ---------- POST API ----------
-    def _apply_grade(self, eqid, grade, uid=DEFAULT_UID, timeout=0, choice=None, actual_correct=None):
-        """写入一次评分。correct/wrong 与错题本进出以 attempt 实际作答对错为准，
-        grade 只决定 SRS 间隔（grade_state 参数不变）。
-        actual_correct=None（无 attempt，如模考/旧调用）时退回 grade>=3 判定，保持兼容。"""
+    def _apply_grade(self, eqid, grade, uid=DEFAULT_UID, timeout=0, choice=None,
+                     actual_correct=None, srs_day=None):
+        """排雷批3：一次评分写入。调用方须持 _LOCK 事务。
+
+        约束：actual_correct 必须是服务端判分的 0/1（未作答题不得调用，禁止用 grade 推断对错）。
+        grade 是用户原始自评档位，原样写入 reviews.grade；effective_grade 按规则换算后
+        驱动 sm2.grade_state——sm2.py 的 ease 公式/初值/下限/初始间隔/倍率一律不改。
+
+        有效 grade：错→1（强制回落）；对且自评<3→3；其余用原 grade。
+        同日同题不对称去重（UTC+8 自然日）：
+          首次评分 → 正常推进；
+          后续答对 → 只记轨迹，不推进 interval / 不累加 correct / 不加错题连对；
+          首对后错 → 覆盖（回落、reps 归零、错题本 active 连对清零、wrong+1）；
+          首错后再错 → 只记轨迹，不重复 lapse、不累加 wrong。
+        interval 上限 365 天，封顶后同步重算 due。返回 dict 含 srs_applied/day_dup。
+        """
+        if actual_correct not in (0, 1):
+            raise ValueError("actual_correct must be 0/1 (server-scored only)")
+        grade = int(grade)
+        day = srs_day or srs_day_now()
+
+        # 有效 grade（只影响间隔计算，sm2.py 不动）
+        if actual_correct == 0:
+            eff = 1
+        elif grade < 3:
+            eff = 3
+        else:
+            eff = grade
+
         st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         if not st:
             return None
         before = st["interval"]
-        new = sm2.grade_state(st, grade)
-        # 收尾1：对错以实际作答为准；自评档位只影响间隔，不再决定对错。
-        correct = (1 if actual_correct == 1 else 0) if actual_correct is not None else (1 if grade >= 3 else 0)
-        wrong_now = (st["wrong"] or 0) + (0 if correct else 1)
-        streak = st["wb_streak"] or 0
-        wb = st["wb_status"] or "active"
-        if wrong_now > 0:                      # 只有错过题的题才在错题本里
-            # 收尾1：进出只看实际作答对错（连续 2 次答对移出），grade 不参与此判定。
-            if correct:
-                streak += 1
-                if streak >= 2:
-                    wb = "cleared"             # 连续两次实际答对 → 移出错题本
-            else:
-                streak = 0
-                wb = "active"                  # 答错 → 回到待重练（即便自评"熟悉"）
-        db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
-                        last_review=?, correct=correct+?, wrong=wrong+?, wb_status=?, wb_streak=?,
-                        last_choice=COALESCE(?,last_choice)
-                        WHERE qid=? AND user_id=?""",
-                     (new["status"], new["ease"], new["interval"], new["repetitions"], new["lapses"],
-                      new["due"], now(), correct, 0 if correct else 1, wb, streak, choice, eqid, uid))
-        db().execute("""INSERT INTO reviews(qid,user_id,grade,ts,interval_before,interval_after,ease,timeout)
-                        VALUES(?,?,?,?,?,?,?,?)""",
-                     (eqid, uid, grade, now(), before, new["interval"], new["ease"], 1 if timeout else 0))
+        correct = actual_correct
+
+        # 同日去重：dup_day 记录当天首评日期，dup_day_correct 记首评对错
+        dup_same_day = (st["dup_day"] == day)
+        first_correct = st["dup_day_correct"]
+        if not dup_same_day:
+            srs_applied = 1                       # 当日首次评分 → 正常推进
+        elif correct == 1:
+            srs_applied = 0                       # 后续答对 → 只记轨迹
+        elif first_correct == 1:
+            srs_applied = 1                       # 首对后错 → 覆盖推进（回落）
+        else:
+            srs_applied = 0                       # 首错后重复错 → 只记轨迹
+        day_dup = 1 if dup_same_day else 0
+
+        if srs_applied:
+            new = sm2.grade_state(st, eff)        # 用有效 grade 驱动，sm2.py 不变
+            if new["interval"] > 365:             # 365 封顶 + 同步重算 due
+                new["interval"] = 365
+                new["due"] = srs_due_cap()
+            wrong_now = (st["wrong"] or 0) + (0 if correct else 1)
+            streak = st["wb_streak"] or 0
+            wb = st["wb_status"] or "active"
+            if wrong_now > 0:                     # 只有错过题的题才在错题本里
+                if correct:
+                    streak += 1
+                    if streak >= 2:
+                        wb = "cleared"            # 两个不同自然日连续答对 → 移出
+                else:
+                    streak = 0
+                    wb = "active"                 # 答错 → 回待重练（即便自评"熟悉"）
+            db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
+                            last_review=?, correct=correct+?, wrong=wrong+?, wb_status=?, wb_streak=?,
+                            last_choice=COALESCE(?,last_choice), dup_day=?, dup_day_correct=?
+                            WHERE qid=? AND user_id=?""",
+                         (new["status"], new["ease"], new["interval"], new["repetitions"], new["lapses"],
+                          new["due"], now(), correct, 0 if correct else 1, wb, streak, choice,
+                          day, correct, eqid, uid))
+            interval_after, ease_after = new["interval"], new["ease"]
+        else:
+            # 只记轨迹：srs 主表状态/计数/dup_day 一律不动
+            new = {"status": st["status"], "ease": st["ease"], "interval": st["interval"],
+                   "repetitions": st["repetitions"], "lapses": st["lapses"], "due": st["due"]}
+            interval_after, ease_after = st["interval"], st["ease"]
+
+        # reviews 轨迹：原始 grade + effective_grade + srs_day + srs_applied + day_dup
+        db().execute("""INSERT INTO reviews(qid,user_id,grade,effective_grade,ts,interval_before,
+                        interval_after,ease,timeout,srs_day,srs_applied,day_dup)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (eqid, uid, grade, eff, now(), before, interval_after, ease_after,
+                      1 if timeout else 0, day, srs_applied, day_dup))
+        new.update({"srs_applied": srs_applied, "day_dup": day_dup,
+                    "effective_grade": eff, "srs_day": day, "correct": correct})
         return new
 
     def api_theme(self, p):
@@ -1796,18 +1896,21 @@ class Handler(BaseHTTPRequestHandler):
             if attempt["graded"]:
                 # 已自评：直接返回既有 SRS 状态，不重复计算间隔（连点自评幂等）
                 st0 = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
-                return self._send(200, {"ok": True, "eqid": eqid,
-                                        "duplicate": True, **(st0 or {})})
+                return self._send(200, {"ok": True, "eqid": eqid, "duplicate": True,
+                                        "srs_applied": 0, "day_dup": 0, **(st0 or {})})
             # 用 attempt 首次锁定的 choice/timeout/服务端判分，忽略前端重传（防改选/伪造）
             choice = attempt["choice"] or None
             timeout = attempt["timeout"] or 0
             actual_correct = attempt["correct"]
+            # 批3：srs_day 取 attempt 作答日期（UTC+8）；跨日补评仍归作答当日。
+            # attempt.ts 由 now() 写入，本机时区即 UTC+8，前 10 位为 YYYY-MM-DD。
+            srs_day = (attempt["ts"] or "")[:10] or srs_day_now()
         st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         if not st:   # 按需生成：极端情况下（旧缓存页面、外部写入）也能正常评分
             ensure_srs_rows(uid, [eqid])
             st = q_one("SELECT * FROM srs WHERE qid=? AND user_id=?", (eqid, uid))
         with _LOCK:
-            new = self._apply_grade(eqid, grade, uid, timeout, choice, actual_correct)
+            new = self._apply_grade(eqid, grade, uid, timeout, choice, actual_correct, srs_day)
             if attempt:
                 db().execute("UPDATE attempts SET graded=1, grade=? WHERE user_id=? AND attempt_key=?",
                              (grade, uid, akey))
@@ -1957,18 +2060,30 @@ class Handler(BaseHTTPRequestHandler):
         # 只给真正作答的题补 SRS 行，未作答的不碰 SRS/错题本
         ensure_srs_rows(uid, [e for e, ch, an, c, to in parsed if an])
 
+        # 批3：模考以交卷日期为 srs_day（UTC+8）；与练习共用同一套同日同题规则。
+        exam_day = srs_day_now()
+        applied_n = 0; dup_n = 0; reset_n = 0
         with _LOCK:
             for eqid, choice, answered, correct_calc, timeout in parsed:
                 if not answered:
                     continue
-                # grade 只决定 SRS 间隔；对错由服务端判分结果 correct_calc 决定（actual_correct）
-                self._apply_grade(eqid, 4 if correct_calc else 1, uid, timeout, choice, correct_calc)
+                # grade 只决定 SRS 间隔；对错由服务端判分结果 correct_calc 决定（actual_correct）。
+                # 自评档位：对→4、错→1；实际 effective grade 由 _apply_grade 按批3规则换算。
+                r = self._apply_grade(eqid, 4 if correct_calc else 1, uid, timeout, choice,
+                                      correct_calc, exam_day)
+                if r:
+                    applied_n += 1 if r["srs_applied"] else 0
+                    if r["day_dup"]:
+                        dup_n += 1
+                        if r["srs_applied"] and r["correct"] == 0:
+                            reset_n += 1          # 首对后错覆盖：本次重置了复习
             score = round(correct / total * 100, 1) if total else 0
             db().execute("""INSERT INTO exam_history(title,total,correct,score,duration,ts,user_id)
                             VALUES(?,?,?,?,?,?,?)""", (title, total, correct, score, duration, now(), uid))
             result = {"ok": True, "total": total, "correct": correct, "score": score,
                       "answered": sum(1 for e, ch, an, c, to in parsed if an),
-                      "blank": sum(1 for e, ch, an, c, to in parsed if not an)}
+                      "blank": sum(1 for e, ch, an, c, to in parsed if not an),
+                      "srs_applied": applied_n, "day_dup": dup_n, "srs_reset": reset_n}
             # 幂等落库：与判分/历史写入同一事务，保证一致
             db().execute("INSERT INTO exam_submissions(exam_key,user_id,result,ts) VALUES(?,?,?,?)",
                          (ekey, uid, json.dumps(result, ensure_ascii=False), now()))

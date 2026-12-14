@@ -992,10 +992,20 @@ async function doGrade(g) {
   const body = { id: c.id, grade: g, choice: S.chosen || '' };
   if (S.attemptKey) body.attempt_key = S.attemptKey;
   // 后台落库：失败重试 1 次（幂等安全）；仍失败则提示，不阻塞做题。
+  // 批3：根据服务端 srs_applied/day_dup 给真实反馈——同日重复只记轨迹时明确
+  // 提示"今日已计入 SRS"，答错覆盖时提示"本次答错已重置复习"，绝不误报已推进。
+  const noteGrade = (res) => {
+    if (!res || res.duplicate) return;              // 连点重复自评不提示
+    if (res.day_dup && res.srs_applied && res.correct === 0) {
+      toast('本次答错已重置复习', 'error');
+    } else if (res.day_dup && !res.srs_applied) {
+      toast('今日已计入 SRS，本次仅记录作答、不重复推进', 'success');
+    }
+  };
   POST('/api/grade', body)
-    .then(() => refreshSide(null, true))
+    .then(res => { noteGrade(res); refreshSide(null, true); })
     .catch(() => POST('/api/grade', body)
-      .then(() => refreshSide(null, true))
+      .then(res => { noteGrade(res); refreshSide(null, true); })
       .catch(() => toast('自评保存失败，请检查网络', 'error')));
   S.idx++;
   if (S.idx >= S.queue.length) { await moreCards(); }
@@ -1041,7 +1051,11 @@ async function timeoutCurrent() {
   // 故放在 answer 的 .then 里串行发出（服务端幂等，失败可安全重试）。
   POST('/api/answer', { id: qid, choice: '', attempt_key: akey, timeout: 1 })
     .then(() => POST('/api/grade', { id: qid, grade: 1, timeout: 1, attempt_key: akey }))
-    .then(() => refreshSide(null, true))
+    .then(res => {
+      if (res && res.day_dup && res.srs_applied && res.correct === 0) toast('本次答错已重置复习', 'error');
+      else if (res && res.day_dup && !res.srs_applied) toast('今日已计入 SRS，本次仅记录作答', 'success');
+      refreshSide(null, true);
+    })
     .catch(() => toast('超时记录保存失败，请检查网络', 'error'));
   S.tally.done++; S.tally.wrong++; S.timeoutN = (S.timeoutN || 0) + 1;
   S.counted = true; S.countedKey = akey; S.answering = false;
@@ -1244,7 +1258,7 @@ async function viewWrongbook() {
     <td data-label="下次复习">${r.status === 'new' ? '—' : esc(r.due) + (r.due <= BOOT.today ? ' ⏰' : '')}</td>
     <td class="c-act"><a class="linkback" href="#/detail?id=${r.id}" onclick="event.stopPropagation()">详情</a></td></tr>`).join('');
   app.innerHTML = `
-  <h1>错题本</h1><p class="sub">答错的题会自动收集到这里。连续两次自评「一般/熟悉」将自动移出待重练队列。</p>
+  <h1>错题本</h1><p class="sub">答错的题会自动收集到这里。在两个不同自然日连续答对后，将自动移出待重练队列。</p>
   <div class="grid g3">
     <div class="card kpi bad"><div class="n">${st.total}</div><div class="l">📕 错题总数</div></div>
     <div class="card kpi ok"><div class="n">${st.mastered}</div><div class="l">✅ 已掌握</div></div>
@@ -1332,9 +1346,14 @@ async function viewPending() {
       const it = items[+b.dataset.i], g = +b.dataset.g;
       b.disabled = true;
       try {
-        await POST('/api/grade', { id: it.id, grade: g, attempt_key: it.attempt_key });
+        const res = await POST('/api/grade', { id: it.id, grade: g, attempt_key: it.attempt_key });
         const card = document.getElementById('pd-' + b.dataset.i);
         if (card) { card.style.opacity = '.45'; card.querySelector('.grade').innerHTML = '<span class="tag ok">✓ 已补自评</span>'; }
+        // 批3：跨日补评若因同题同日已被计入而只记轨迹，明确告知，不误报已推进。
+        if (res && res.day_dup && !res.duplicate) {
+          toast(res.srs_applied && res.correct === 0 ? '本次答错已重置复习'
+                                                    : '今日已计入 SRS，本次仅记录作答', 'success');
+        }
       } catch (e) { b.disabled = false; }
     };
   });
@@ -1913,7 +1932,8 @@ async function examSubmit(auto) {
       <span class="tag">共 ${res.total} 题</span><span class="tag review">答对 ${res.correct}</span>
       <span class="tag">作答 ${answered}</span>${res.blank ? `<span class="tag" style="color:var(--warn)">未作答 ${res.blank}</span>` : ''}<span class="tag">用时 ${Math.floor(used / 60)}分${used % 60}秒</span>
     </div>
-    <p class="sub">已作答的题按「对→一般 / 错→忘记」写入记忆曲线，错题自动进错题本${res.blank ? `；未作答的 ${res.blank} 题不计入记忆曲线，也不进错题本` : ''}。</p>
+    <p class="sub">已作答的题按实际对错写入记忆曲线（答对→按记忆强度计算间隔，答错→回落重置），错题自动进错题本${res.blank ? `；未作答的 ${res.blank} 题不计入记忆曲线，也不进错题本` : ''}。</p>
+    ${res.day_dup ? `<p class="sub" style="color:var(--warn);font-size:12px">其中 ${res.day_dup} 题今天已计入 SRS，本次仅记录作答、不重复推进${res.srs_reset ? `；${res.srs_reset} 题因答错已重置复习` : ''}。</p>` : ''}
     <div class="row" style="justify-content:center">
       <button class="btn" onclick="examReview()">逐题查看</button>
       <button class="btn ok" onclick="restartExam()">再来一卷</button>
