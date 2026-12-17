@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.webp" alt="考公脑库 Logo" width="140">
+<img src="docs/logo.webp" alt="考公脑库 Logo" width="299">
 
 # 考公脑库
 
